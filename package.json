@@ -30,7 +30,7 @@
     "export:template": "node scripts/export-template.mjs"
   },
   "dependencies": {
-    "dompurify": "3.5.0",
+    "dompurify": "3.5.1",
     "jose": "6.2.18",
     "lucide-react": "1.84.0",
     "mimetext": "3.0.28",
