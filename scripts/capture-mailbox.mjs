@@ -28,6 +28,18 @@ const drafts = [{
   id: "docs-draft-01", from: "hello@studio.example", to: ["sam@example.net"], cc: [], bcc: [],
   subject: "Ideas for the next studio update", text: "A few things to explore next week.", updatedAt: now - 3600000,
 }];
+const events = [
+  ["Planning session", "2026-01-20T09:30:00.000Z", "2026-01-20T10:30:00.000Z", "Studio 2", "Review the website sketches."],
+  ["Coffee with Jordan", "2026-01-20T15:00:00.000Z", "2026-01-20T15:30:00.000Z", "Corner café", ""],
+  ["Design review", "2026-01-08T14:00:00.000Z", "2026-01-08T15:00:00.000Z", "", ""],
+  ["Studio closed", "2026-01-12", "2026-01-14", "", ""],
+  ["Send notes", "2026-01-16T10:00:00.000Z", "2026-01-16T11:00:00.000Z", "", ""],
+  ["Project deadline", "2026-01-22", "2026-01-23", "", ""],
+  ["Workshop", "2026-01-27T09:00:00.000Z", "2026-01-27T10:00:00.000Z", "", ""],
+  ["Gallery visit", "2026-01-31T17:30:00.000Z", "2026-01-31T18:30:00.000Z", "", ""],
+].map(([title, start, end, location, notes], index) => ({
+  id: `example-event-${index}`, version: 1, title, start, end, allDay: start.length === 10, location, notes,
+}));
 const html = [
   '<img src="cid:studio-banner@example.net" alt="Studio Notes: room for the next idea" width="960">',
   "<h3>Hi Alex,</h3>",
@@ -105,6 +117,7 @@ try {
       (!url.searchParams.get("mailbox") || address === url.searchParams.get("mailbox"));
     let data;
     if (method === "GET" && url.pathname === "/api/session") data = session;
+    else if (method === "GET" && url.pathname === "/api/calendar/events") data = { events, hasMore: false };
     else if (method === "GET" && url.pathname === "/api/stats") data = {
       folders: ["inbox", "sent", "archive", "spam", "trash"].map((folder) => ({
         folder, total: messages.filter((message) => scoped(message.mailbox) && message.folder === folder).length,
@@ -177,8 +190,11 @@ try {
   ].join("\n"));
   await page.getByRole("heading", { name: "New message", exact: true }).click();
   await capture("mail-03-compose.png");
+  await page.goto(`${origin}/calendar`);
+  await expect(page.locator(".day-schedule .event-item")).toHaveCount(2);
+  await capture("mail-04-calendar.png");
   expect(errors).toEqual([]);
-  console.log("Captured three mailbox screenshots from the real local UI with synthetic mail. External requests, sending and backend access were blocked.");
+  console.log("Captured four screenshots from the local UI using synthetic mail and events. External requests, sending and backend access were blocked.");
 } finally {
   await browser?.close();
   await app.close();

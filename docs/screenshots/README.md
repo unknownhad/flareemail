@@ -2,10 +2,10 @@
 
 ## Mailbox
 
-`mail-01-inbox.png`, `mail-02-reader-dark.png` and `mail-03-compose.png`
-show the actual local Flaremail UI with fictional messages and reserved example
-addresses. They demonstrate the light inbox, dark full-width reader with an
-attached raster image, and an unsent compose window.
+`mail-01-inbox.png`, `mail-02-reader-dark.png`, `mail-03-compose.png` and
+`mail-04-calendar.png` show the local Flaremail UI with fictional messages,
+events and reserved example addresses. They demonstrate the light inbox, dark
+full-width reader, an unsent compose window and the calendar month view.
 
 Recreate them with:
 

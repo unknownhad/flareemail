@@ -31,9 +31,9 @@ export const SERVICE_CATALOG = [
     id: "calendar",
     label: "Flare Calendar",
     route: "/calendar",
-    status: "planned",
-    providers: ["cloudflare", "google"],
-    description: "A local calendar first, with optional Google Calendar sync.",
+    status: "active",
+    providers: ["cloudflare"],
+    description: "Personal events stored in your Cloudflare account.",
   },
   {
     id: "calls",
