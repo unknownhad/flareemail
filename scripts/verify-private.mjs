@@ -3,6 +3,9 @@ import { readFile } from "node:fs/promises";
 const origin = process.argv[2] || "https://inbox.example.com";
 if (!/^https:\/\/[a-z0-9.-]+$/.test(origin)) throw new Error("Pass the HTTPS mailbox origin without a trailing slash.");
 const paths = ["/", "/favicon.svg", "/api/session", "/api/messages", "/api/drafts", "/api/messages/aaaaaaaa/raw", "/api/messages/aaaaaaaa/attachments/aaaaaaaa", "/api/messages/aaaaaaaa/inline/aaaaaaaa"];
+paths.push("/calendar", "/api/calendar/events", "/calls", "/drive", "/office", "/office/edit", "/office-thread.js",
+  "/office-engine/soffice.js", "/office-engine/soffice.wasm.0.bin", "/api/drive/files",
+  "/api/drive/files/11111111-1111-4111-8111-111111111111/download");
 try {
   const html = await readFile(new URL("../dist/index.html", import.meta.url), "utf8");
   for (const match of html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)) paths.push(match[1]);

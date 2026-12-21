@@ -70,7 +70,7 @@ export function checkOrigin(request: Request, env: Env) {
   }
 }
 
-export function secureResponse(response: Response): Response {
+export function secureResponse(response: Response, officeEditor = false): Response {
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "no-store, private");
   headers.set("X-Content-Type-Options", "nosniff");
@@ -78,9 +78,14 @@ export function secureResponse(response: Response): Response {
   headers.set("X-Frame-Options", "DENY");
   headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
   headers.set("Strict-Transport-Security", "max-age=31536000");
+  if (officeEditor) {
+    headers.set("Cross-Origin-Opener-Policy", "same-origin");
+    headers.set("Cross-Origin-Embedder-Policy", "require-corp");
+  }
   headers.set(
     "Content-Security-Policy",
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; " +
+    `default-src 'self'; script-src 'self'${officeEditor ? " 'wasm-unsafe-eval'" : ""}; ` +
+    `style-src 'self' 'unsafe-inline'; img-src 'self' data:${officeEditor ? "" : " https:"}; ` +
     "connect-src 'self'; frame-src 'self' about:; font-src 'self'; object-src 'none'; " +
     "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   );
@@ -91,7 +96,7 @@ export function json(data: unknown, status = 200) {
   return Response.json(data, { status });
 }
 
-export async function readLimited(stream: ReadableStream<Uint8Array> | null, limit: number) {
+export async function readLimited(stream: ReadableStream<Uint8Array> | null, limit: number, message = "Message is too large.") {
   if (!stream) return new Uint8Array();
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
@@ -103,7 +108,7 @@ export async function readLimited(stream: ReadableStream<Uint8Array> | null, lim
       size += result.value.byteLength;
       if (size > limit) {
         await reader.cancel();
-        throw new HttpError(413, "Message is too large.");
+        throw new HttpError(413, message);
       }
       chunks.push(result.value);
     }

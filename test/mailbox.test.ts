@@ -82,7 +82,7 @@ beforeEach(async () => {
   queued.length = 0;
   send.mockReset();
   send.mockResolvedValue({ messageId: "<provider-test@example.net>" });
-  await env.MAIL_DB.batch(["attachments", "messages", "drafts", "rate_limits", "spam_rules", "calendar_events"].map((table) => env.MAIL_DB.prepare(`DELETE FROM ${table}`)));
+  await env.MAIL_DB.batch(["attachments", "messages", "drafts", "rate_limits", "spam_rules", "calendar_events", "drive_files", "drive_cleanup"].map((table) => env.MAIL_DB.prepare(`DELETE FROM ${table}`)));
 });
 
 describe("authentication and privacy boundaries", () => {
@@ -497,6 +497,100 @@ describe("inbound storage and reading", () => {
     expect(response.status).toBe(200);
     expect(await env.MAIL_DB.prepare("SELECT folder,starred,unread FROM messages WHERE id=?").bind(id).first()).toEqual({ folder: "archive", starred: 1, unread: 0 });
     expect((await worker.fetch(request(`/api/messages/${id}/raw`), testEnv())).status).toBe(200);
+  });
+});
+
+describe("workspace and private Drive", () => {
+  const path = "/api/drive/files";
+  let id: string;
+  let file: string;
+  beforeEach(() => {
+    id = crypto.randomUUID();
+    file = `${path}/${id}`;
+  });
+  const contents = async (response: Response) => new TextDecoder().decode(await response.arrayBuffer());
+  const put = (name = "résumé.txt", body = "Hello", version = 0, at = file) => worker.fetch(request(at, {
+    method: "PUT", body, headers: { "Content-Type": "application/octet-stream", "X-Flare-Name": encodeURIComponent(name), "X-Flare-Version": `${version}` },
+  }), testEnv());
+  const get = (url: string) => worker.fetch(request(url), testEnv());
+  const patch = (fields: Record<string, unknown>) => worker.fetch(request(file, asJson("PATCH", fields)), testEnv());
+  const remove = (version: number) => worker.fetch(request(file, asJson("DELETE", { version })), testEnv());
+
+  it("protects every service, engine asset, file and download and isolates the editor", async () => {
+    for (const url of ["/calls", "/drive", "/office", "/office/edit", "/office-engine/soffice.js", "/office-engine/soffice.wasm.0.bin", path, file, `${file}/download`]) {
+      expect((await worker.fetch(request(url, {}, ""), testEnv())).status).toBe(401);
+      expect((await worker.fetch(request(url, {}, await signed("other@example.com")), testEnv())).status).toBe(403);
+      const response = await get(url);
+      const editor = ["/office/edit", "/office-engine/soffice.js"].includes(url);
+      expect(response.headers.get("Content-Security-Policy")?.includes("'wasm-unsafe-eval'")).toBe(editor);
+      expect(response.headers.get("Content-Security-Policy")).not.toContain("'unsafe-eval'");
+      expect(response.headers.get("Cross-Origin-Embedder-Policy")).toBe(editor ? "require-corp" : null);
+      expect(response.headers.get("Permissions-Policy")).toContain("camera=(), microphone=()");
+    }
+    const cross = request(file, { method: "PUT", headers: { Origin: "https://other.example" } });
+    expect((await worker.fetch(cross, testEnv())).status).toBe(403);
+  });
+  it("round-trips bytes, excludes R2 keys from metadata and checks revisions", async () => {
+    const created = await put();
+    expect(created.status).toBe(201);
+    const data = await created.json<{ file: Record<string, unknown> }>();
+    expect(data.file).toMatchObject({ name: "résumé.txt", size: 5, id, version: 1, trashed: false, starred: false });
+    expect(data.file).not.toHaveProperty("object_key");
+    expect(await (await get(file)).json()).toEqual(data);
+    const download = await get(`${file}/download?version=1`);
+    expect(download.headers.get("Content-Type")).toBe("application/octet-stream");
+    expect(download.headers.get("Content-Disposition")).toContain("attachment;");
+    expect(download.headers.get("Cache-Control")).toContain("no-store");
+    expect(await contents(download)).toBe("Hello");
+    expect((await put("replaced.md", "New content", 1)).status).toBe(200);
+    expect((await put("conflict.txt", "Stale", 1)).status).toBe(409);
+    expect((await put()).status).toBe(409);
+    expect((await get(`${file}/download?version=1`)).status).toBe(409);
+    expect(await contents(await get(`${file}/download`))).toBe("New content");
+    expect((await env.MAIL_BUCKET.list({ prefix: `drive/${id}/` })).objects.length).toBe(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("filters, renames, stars, restores and only purges from Trash", async () => {
+    await put();
+    await put("photo.png", "other", 0, `${path}/${crypto.randomUUID()}`);
+    expect(await (await get(`${path}?view=office`)).json()).toMatchObject({ files: [{ id }] });
+    expect((await patch({ version: 1, name: "Sample.txt" })).status).toBe(200);
+    expect((await patch({ version: 1, starred: true })).status).toBe(409);
+    expect((await patch({ version: 2, starred: true })).status).toBe(200);
+    expect(await (await get(`${path}?view=starred&q=sample`)).json()).toMatchObject({ files: [{ name: "Sample.txt", starred: true }] });
+    expect((await remove(3)).status).toBe(409);
+    expect((await patch({ version: 3, trashed: true })).status).toBe(200);
+    expect((await get(`${file}/download`)).status).toBe(404);
+    expect(await (await get(`${path}?view=trash`)).json()).toMatchObject({ files: [{ id, trashed: true }] });
+    expect((await patch({ version: 4, trashed: false })).status).toBe(200);
+    expect(await contents(await get(`${file}/download`))).toBe("Hello");
+    await patch({ version: 5, trashed: true });
+    expect((await remove(4)).status).toBe(409);
+    expect((await remove(6)).status).toBe(200);
+    expect((await env.MAIL_BUCKET.list({ prefix: `drive/${id}/` })).objects).toHaveLength(0);
+    expect((await get(file)).status).toBe(404);
+  });
+  it("scopes reads and mutations by verified owner, including collisions on file ID", async () => {
+    await put();
+    await env.MAIL_DB.prepare("UPDATE drive_files SET owner=? WHERE id=?").bind("other@example.com", id).run();
+    expect(await (await get(path)).json()).toEqual({ files: [], hasMore: false });
+    expect((await get(file)).status).toBe(404);
+    expect((await get(`${file}/download`)).status).toBe(404);
+    expect((await patch({ name: "private", version: 1 })).status).toBe(409);
+    expect((await put("other", "update", 1)).status).toBe(409);
+    expect((await put()).status).toBe(409);
+    expect((await env.MAIL_BUCKET.list({ prefix: `drive/${id}/` })).objects.length).toBe(1);
+  });
+  it("rejects malformed uploads, oversized files, arbitrary keys and invalid views", async () => {
+    for (const name of ["", "..", "../file", "a\\b", "bad\nname", "x".repeat(161), "safe\u202etxt"]) expect((await put(name)).status).toBe(400);
+    expect((await put("ok", "test", -1)).status).toBe(400);
+    expect((await put("big", "a".repeat(16 * 1024 * 1024 + 1))).status).toBe(413);
+    for (const input of [{ version: 1, object_key: "mail/body" }, { version: 0, name: "file" }, { version: 1, name: "../file" }, { version: 1, trashed: true, starred: false }]) {
+      expect((await patch(input)).status).toBe(400);
+    }
+    expect((await get(`${path}?view=other`)).status).toBe(400);
+    expect((await get(`${path}?offset=-1`)).status).toBe(400);
+    expect((await get(`${file}/download/more`)).status).toBe(404);
   });
 });
 

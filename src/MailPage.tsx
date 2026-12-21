@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, LockKeyhole, Mail, ShieldCheck, X } from "lucide-react";
+import { Check, ChevronDown, Mail, PenLine, ShieldCheck, X } from "lucide-react";
+import Workspace, { type PageProps } from "./platform/Workspace";
 import { api, jsonRequest } from "./api";
 import Compose from "./Compose";
 import EventEditor from "./calendar/EventEditor";
@@ -12,14 +13,9 @@ import Topbar from "./components/Topbar";
 import { folders } from "./mailbox";
 import { messageDraft, type DraftAction } from "./message-draft";
 import { useMailCounts } from "./useMailCounts";
-import type { Draft, FullMessage, MailSummary, MessageUpdate, Session } from "./types";
+import type { Draft, FullMessage, MailSummary, MessageUpdate } from "./types";
 
-export default function MailPage({ session, sessionError, refresh, onRefresh }: {
-  session: Session;
-  sessionError: string;
-  refresh: number;
-  onRefresh(): void;
-}) {
+export default function MailPage({ session, sessionError, refresh, onRefresh }: PageProps) {
   const [folder, setFolder] = useState("inbox");
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -41,7 +37,6 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
   const [hasMore, setHasMore] = useState(false);
   const [composer, setComposer] = useState<{ draft?: Draft; notice?: string }>();
   const [spamRulesOpen, setSpamRulesOpen] = useState(false);
-  const [mobileMenu, setMobileMenu] = useState(false);
   const messagesRef = useRef<MailSummary[]>([]);
   const listScope = useRef("");
   const searchRef = useRef<HTMLInputElement>(null);
@@ -62,7 +57,7 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key === "k") {
+      if ((event.ctrlKey || event.metaKey) && event.key === "k" && !document.querySelector('dialog[open], [role="dialog"]')) {
         event.preventDefault();
         searchRef.current?.focus();
       }
@@ -202,7 +197,6 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
     setSelectedId("");
     setReaderExpanded(false);
     setQuery("");
-    setMobileMenu(false);
   }
 
   function changeDomain(value: string) {
@@ -211,7 +205,6 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
     setOffset(0);
     setSelectedId("");
     setReaderExpanded(false);
-    setMobileMenu(false);
   }
 
   function respond(message: FullMessage, action: DraftAction) {
@@ -222,19 +215,15 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
   const visibleAddresses = session.addresses.filter((address) => !domain || address.split("@")[1] === domain);
   const title = debouncedQuery ? "Search results" : folders.find((item) => item.id === folder)?.label || "Inbox";
   const viewingDrafts = folder === "drafts" && !debouncedQuery;
-  const openComposer = () => {
-    setComposer({});
-    setMobileMenu(false);
-  };
+  const openComposer = () => setComposer({});
 
-  return <div className={`app ${selectedId ? "message-open" : ""}`}>
-    <Sidebar session={session} folder={folder} searching={!!debouncedQuery} counts={counts} mobileMenu={mobileMenu} domain={domain} domains={domains}
-      onDomainChange={changeDomain} onNavigate={navigate} onCompose={openComposer} onSpamRules={() => { setSpamRulesOpen(true); setMobileMenu(false); }} />
-    {mobileMenu && <button className="sidebar-scrim" aria-label="Close navigation" onClick={() => setMobileMenu(false)} />}
-    <main className="workspace">
-      <Topbar domain={domain} domains={domains} onDomainChange={changeDomain} query={query} searchRef={searchRef}
-        onQueryChange={(value) => { setQuery(value); setSelectedId(""); setReaderExpanded(false); }}
-        onOpenNavigation={() => setMobileMenu(true)} />
+  return <Workspace service="mail" session={session} sessionError={sessionError} className={selectedId ? "message-open" : ""}
+    primary={{ label: "Compose", icon: PenLine, run: openComposer }}
+    sidebar={(close) => <Sidebar folder={folder} searching={!!debouncedQuery} counts={counts} domain={domain} domains={domains}
+      onDomainChange={(value) => { changeDomain(value); close(); }} onNavigate={(id) => { navigate(id); close(); }}
+      onSpamRules={() => { setSpamRulesOpen(true); close(); }} />}
+    header={<Topbar domain={domain} domains={domains} onDomainChange={changeDomain} query={query} searchRef={searchRef}
+      onQueryChange={(value) => { setQuery(value); setSelectedId(""); setReaderExpanded(false); }} />}>
       <div className="workspace-heading">
         <div><h1>{title}</h1>{folder === "inbox" && !debouncedQuery
           ? <p className="inbox-stats" aria-live="polite">{countError ? "Counts unavailable" : counts.inbox === undefined ? "Counting messages…" :
@@ -246,7 +235,6 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
         </select><ChevronDown size={14} /></label>
       </div>
       {!session.sendingEnabled && <div className="setup-banner"><ShieldCheck size={17} /><span>Sending is disabled. Finish Cloudflare Email Sending setup and confirm permitted use to enable it.</span></div>}
-      {sessionError && <div className="error-banner" role="alert"><span>{sessionError}</span><button className="quiet-button" onClick={() => window.location.reload()}>Reload & reconnect</button></div>}
       {error && <div className="error-banner" role="alert">{error}<button className="icon-button" aria-label="Dismiss error" onClick={() => setError("")}><X size={16} /></button></div>}
       <div className={`mail-layout ${selectedId ? "has-reader" : ""} ${selectedId && readerExpanded ? "reader-expanded" : ""}`}>
         <MessageList title={title} folder={folder} mailbox={mailbox} domain={domain} query={query} debouncedQuery={debouncedQuery}
@@ -264,8 +252,6 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
           onCreateEvent={(message) => setEventTitle(message.subject)}
           onClose={() => { setSelectedId(""); setReaderExpanded(false); }} onPatch={patch} onRespond={respond} />}
       </div>
-      <div className="workspace-footer"><span><LockKeyhole size={12} />Owner-only mailbox</span><span>Storage: D1 and R2</span></div>
-    </main>
     {toast && <div className="toast" role="status"><Check size={17} />{toast}<button className="icon-button" aria-label="Dismiss notification" onClick={() => setToast("")}><X size={15} /></button></div>}
     {eventTitle !== undefined && <EventEditor day={localDay()} initialTitle={eventTitle} onClose={() => setEventTitle(undefined)}
       onChanged={(event) => {
@@ -275,5 +261,5 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
     {spamRulesOpen && <SpamRules onClose={() => setSpamRulesOpen(false)} onChanged={onRefresh} />}
     {composer && <Compose initial={composer.draft} notice={composer.notice} session={session} defaultFrom={mailbox || visibleAddresses[0]} onClose={() => setComposer(undefined)}
       onSent={(message) => { setComposer(undefined); setToast(message); onRefresh(); }} />}
-  </div>;
+  </Workspace>;
 }

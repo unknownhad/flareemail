@@ -1,4 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
+import { existsSync } from "node:fs";
+import { inflateRawSync } from "node:zlib";
+import type { DriveFile } from "../shared/drive";
 import type { Draft, FullMessage } from "../src/types";
 import type { CalendarEvent } from "../shared/calendar";
 import { PNG_BASE64, PNG_DATA_URL } from "./image-fixture";
@@ -9,6 +12,7 @@ async function fixtures(page: Page, sendingEnabled = true, html = '<p>Safe conte
   const sends: string[] = [];
   const saved: Draft[] = [];
   const events = new Map<string, CalendarEvent>();
+  const files = new Map<string, { file: DriveFile; body: Buffer }>();
   const bulkActions: { ids: string[]; changes: Record<string, unknown> }[] = [];
   const spamRules: { id: string; field: string; operator: string; pattern: string; action: string; enabled: boolean; createdAt: number }[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -40,6 +44,31 @@ async function fixtures(page: Page, sendingEnabled = true, html = '<p>Safe conte
     let data: unknown = { ok: true };
     if (url.pathname === "/api/session") {
       data = session;
+    } else if (url.pathname === "/api/drive/files") {
+      const view = url.searchParams.get("view");
+      data = { files: [...files.values()].map((item) => item.file).filter((file) =>
+        file.trashed === (view === "trash") && (view !== "starred" || file.starred) &&
+        file.name.toLowerCase().includes((url.searchParams.get("q") || "").toLowerCase())), hasMore: false };
+    } else if (url.pathname.startsWith("/api/drive/files/")) {
+      const id = url.pathname.split("/")[4];
+      const existing = files.get(id);
+      if (request.method() === "GET" && existing) {
+        if (url.pathname.endsWith("/download")) return route.fulfill({ body: existing.body, contentType: "application/octet-stream" });
+        data = { file: existing.file };
+      } else if (request.method() === "PUT") {
+        const version = Number(request.headers()["x-flare-version"]);
+        if (version !== (existing?.file.version ?? 0)) return route.fulfill({ status: 409, json: { error: "This file changed or was deleted. Refresh Drive or save a copy." } });
+        const body = request.postDataBuffer() ?? Buffer.alloc(0);
+        const file = { id, name: decodeURIComponent(request.headers()["x-flare-name"]), version: version + 1,
+          modified: Date.now(), starred: false, trashed: false, size: body.length };
+        files.set(id, { file, body });
+        data = { file };
+      } else if (existing && request.method() === "PATCH") {
+        const input = request.postDataJSON();
+        Object.assign(existing.file, input, { version: existing.file.version + 1 });
+        data = { file: existing.file };
+      } else if (request.method() === "DELETE") files.delete(id);
+      else return route.fulfill({ status: 404, json: { error: "File not found." } });
     } else if (url.pathname === "/api/calendar/events") {
       data = { events: [...events.values()].filter((event) => {
         const start = url.searchParams.get(event.allDay ? "from" : "start")!;
@@ -124,7 +153,7 @@ async function fixtures(page: Page, sendingEnabled = true, html = '<p>Safe conte
     }
     await route.fulfill({ status: url.pathname === "/api/send" ? 202 : 200, contentType: "application/json", body: JSON.stringify(data) });
   });
-  return { errors, network, sends, saved, spamRules, messages, item, full, session, bulkActions, events };
+  return { errors, network, sends, saved, spamRules, messages, item, full, session, bulkActions, events, files };
 }
 
 for (const width of [320, 390, 1100, 1440]) {
@@ -242,16 +271,171 @@ test("a failed domain switch never leaves another domain's rows available for bu
   expect(state.bulkActions).toHaveLength(0);
 });
 
-test("planned services use Flare names without enabling integrations", async ({ page }) => {
-  await fixtures(page);
+test("shared navigation, compact view and keyboard date selection work across apps", async ({ page }) => {
+  const state = await fixtures(page);
   await page.goto("/");
-  const services = page.getByRole("region", { name: "Upcoming services", exact: true });
-  for (const name of ["Flare Calls", "Flare Drive", "Tasks"]) {
-    await expect(services.locator('[aria-disabled="true"]').filter({ hasText: name })).toBeVisible();
-    await expect(services.getByRole("link", { name, exact: true })).toHaveCount(0);
-  }
-  await expect(services.getByText("Google Drive", { exact: true })).toHaveCount(0);
+  const services = page.getByRole("navigation", { name: "Services" });
+  await expect(services.getByRole("link")).toHaveCount(5);
+  await expect(services.getByRole("link", { name: "Mail", exact: true })).toHaveAttribute("aria-current", "page");
+  await page.getByRole("button", { name: "Compact view" }).click();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Compact view" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".message-snippet")).toBeHidden();
+  await page.goto("/calendar#2026-03-31");
+  const day = page.locator(".calendar-day[aria-pressed=true]");
+  await day.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(day).toBeFocused();
+  await expect(day).toHaveAccessibleName(/April 1, 2026/);
+  await page.keyboard.press("ArrowDown");
+  await expect(day).toHaveAccessibleName(/April 8, 2026/);
+  expect(state.errors).toEqual([]);
 });
+
+test("Flare Calls prepares an Orange Meets link, email and calendar event without contacting the demo", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-04-15T10:00:00Z"));
+  const state = await fixtures(page);
+  await page.goto("/calls");
+  const join = page.getByLabel("Cloudflare Meet link or room code");
+  await join.fill("https://other.example/room");
+  await expect(page.getByRole("alert")).toContainText("Use a room code");
+  await join.fill("sample-room");
+  await expect(page.getByRole("link", { name: "Join call" })).toHaveAttribute("href", "https://demo.orange.cloudflare.dev/sample-room");
+  await join.fill("");
+  await page.getByRole("button", { name: "Create link" }).click();
+  const link = await page.getByLabel("Meeting link", { exact: true }).inputValue();
+  expect(link).toMatch(/^https:\/\/demo\.orange\.cloudflare\.dev\/flare-[a-f0-9-]{36}$/);
+  await page.getByRole("button", { name: "Email link" }).click();
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue(new RegExp(link));
+  await page.getByRole("button", { name: "Save draft and close" }).click();
+  await page.getByRole("button", { name: "Add to calendar" }).click();
+  const editor = page.getByRole("dialog");
+  await expect(editor.getByLabel("Location")).toHaveValue(link);
+  await editor.getByLabel("Title").fill("Studio call");
+  await editor.getByRole("button", { name: "Save event" }).click();
+  const upcoming = page.getByRole("region", { name: "Upcoming calls" });
+  await expect(upcoming.getByRole("link", { name: "Join call" })).toHaveAttribute("href", link);
+  await upcoming.getByRole("link", { name: /Studio call/ }).click();
+  await expect(page.getByRole("link", { name: /Join call/ })).toHaveAttribute("href", link);
+  expect(state.sends).toHaveLength(0);
+  expect(state.network.some((url) => url.includes("demo.orange") || url.includes("/api/messages"))).toBe(false);
+  expect(state.errors).toEqual([]);
+});
+
+test("Flare Drive uploads, filters, renames, restores and confirms permanent deletion", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.goto("/drive");
+  await page.getByLabel("Choose files").setInputFiles({ name: "Plan.txt", buffer: Buffer.from("Project"), mimeType: "text/plain" });
+  await page.getByRole("button", { name: "Star Plan.txt" }).click();
+  await expect(page.getByRole("button", { name: "Star Plan.txt" })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Starred", exact: true }).click();
+  await page.getByRole("button", { name: "Rename Plan.txt" }).click();
+  await page.getByLabel("File name").fill("Studio.txt");
+  await page.getByRole("button", { name: "Rename", exact: true }).click();
+  await page.getByLabel("Search files").fill("other");
+  await expect(page.getByText("No matching files.")).toBeVisible();
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await page.getByRole("button", { name: "Move Studio.txt to Trash" }).click();
+  await page.getByRole("button", { name: "Trash", exact: true }).click();
+  await page.getByRole("button", { name: "Restore Studio.txt" }).click();
+  await page.getByRole("button", { name: "My files", exact: true }).click();
+  await page.getByRole("button", { name: "Move Studio.txt to Trash" }).click();
+  await page.getByRole("button", { name: "Trash", exact: true }).click();
+  await page.getByRole("button", { name: "Delete Studio.txt forever" }).click();
+  await page.keyboard.press("Escape");
+  expect(state.files.size).toBe(1);
+  await page.getByRole("button", { name: "Delete Studio.txt forever" }).click();
+  await page.getByRole("button", { name: "Delete forever", exact: true }).click();
+  await expect(page.getByText("Trash is empty.")).toBeVisible();
+  expect(state.files.size).toBe(0);
+  expect(state.errors).toEqual([]);
+});
+
+test("Flare Office round-trips a text document through Drive and preserves conflicting edits", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.goto("/office");
+  await page.getByRole("link", { name: /Text note/ }).click();
+  const text = page.getByLabel("Document text");
+  await text.fill("First version\nSecond line");
+  await page.getByLabel("File name").fill("Planning");
+  await page.keyboard.press("Control+s");
+  await expect(page.getByRole("status")).toHaveText("Saved to Drive");
+  await page.getByRole("link", { name: "Flare Drive" }).click();
+  await page.getByRole("link", { name: "Planning.txt", exact: true }).click();
+  await expect(text).toHaveValue("First version\nSecond line");
+  const original = [...state.files.values()][0];
+  original.file.version++;
+  await text.fill("Conflict");
+  await page.getByRole("button", { name: "Save to Drive" }).click();
+  await expect(page.getByRole("alert")).toContainText("This file changed");
+  await expect(text).toHaveValue("Conflict");
+  await page.getByRole("button", { name: "Save as copy" }).click();
+  await expect(page.getByRole("status")).toHaveText("Editing the saved copy");
+  expect(original.body.toString()).toBe("First version\nSecond line");
+  expect(state.files.size).toBe(2);
+  expect(state.network.some((url) => url.includes("/api/messages") || url.includes("/office-engine/"))).toBe(false);
+  expect(state.errors).toEqual([]);
+});
+
+test("all five app tabs and mobile actions fit at 320px", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/");
+  await page.getByLabel("Color theme").selectOption("dark");
+  for (const name of ["Flare Calls", "Flare Drive", "Flare Office", "Flare Calendar", "Mail"]) {
+    await page.getByRole("link", { name, exact: true }).click();
+    const tab = page.getByRole("link", { name, exact: true });
+    await expect(tab).toHaveAttribute("aria-current", "page");
+    await expect(tab).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+    await page.getByRole("button", { name: "Open navigation" }).click();
+    await expect(page.getByRole("dialog", { name: "Navigation" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  }
+  expect(state.errors).toEqual([]);
+});
+
+if (existsSync(".wrangler/flare-office-v1")) {
+  // Inspect only the generated test document. Check actual edits, not just
+  // a successful ZIP export or the presence of an empty content.xml entry.
+  function contentXml(body: Buffer) {
+    const xml = body.indexOf(Buffer.from("content.xml"));
+    const header = xml - 30;
+    expect(body.readUInt32LE(header)).toBe(0x04034b50);
+    const data = xml + body.readUInt16LE(header + 26) + body.readUInt16LE(header + 28);
+    return inflateRawSync(body.subarray(data), { maxOutputLength: 1024 * 1024 }).toString();
+  }
+  for (const type of ["odt", "ods", "odp"]) {
+    test(`LibreOffice WASM creates, saves and reopens a real ${type} file`, async ({ page }) => {
+      test.setTimeout(120000);
+      const state = await fixtures(page);
+      await page.goto(`/office/edit?new=${type}`);
+      const save = page.getByRole("button", { name: "Save to Drive" });
+      await expect(save).toBeEnabled({ timeout: 45000 });
+      await expect(page.locator("#qtcanvas")).toBeFocused();
+      await page.keyboard.type("Studio review", { delay: 45 });
+      await page.keyboard.press(type === "ods" ? "Enter" : "Escape");
+      await expect(page.getByRole("status")).toHaveText("Unsaved changes");
+      await save.click();
+      await expect(page.getByRole("status")).toHaveText("Saved to Drive", { timeout: 20000 });
+      const item = [...state.files.values()][0];
+      expect(item.body.subarray(0, 2).toString()).toBe("PK");
+      expect(contentXml(item.body)).toContain("Studio review");
+      await page.reload();
+      await expect(save).toBeEnabled({ timeout: 45000 });
+      await expect(page.getByRole("status")).toHaveText("Saved to Drive");
+      await expect(page.locator("#qtcanvas")).toBeVisible();
+      await save.click();
+      await expect(page.getByRole("status")).toHaveText("Saved to Drive");
+      const current = state.files.get(item.file.id)!;
+      expect(current.file.version).toBe(2);
+      expect(contentXml(current.body)).toContain("Studio review");
+      expect(state.network.every((url) => !/^https?:/.test(url) || url.startsWith("http://127.0.0.1:"))).toBe(true);
+      expect(state.errors).toEqual([]);
+    });
+  }
+}
 
 test.describe("Flare Calendar", () => {
   test.use({ timezoneId: "America/New_York", locale: "en-US" });

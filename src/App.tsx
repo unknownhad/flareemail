@@ -3,10 +3,13 @@ import { LockKeyhole, Mail } from "lucide-react";
 import { api } from "./api";
 import MailPage from "./MailPage";
 import CalendarPage from "./calendar/CalendarPage";
+import CallsPage from "./calls/CallsPage";
+import DrivePage from "./drive/DrivePage";
+import OfficeEditor from "./office/OfficeEditor";
 import type { Session } from "./types";
 
 export default function App() {
-  const calendar = /^\/calendar\/?$/.test(window.location.pathname);
+  const path = window.location.pathname.replace(/\/$/, "") || "/";
   const [session, setSession] = useState<Session>();
   const [sessionError, setSessionError] = useState("");
   const [refresh, setRefresh] = useState(0);
@@ -28,7 +31,7 @@ export default function App() {
     const refreshVisible = () => {
       if (!document.hidden) onRefresh();
     };
-    const timer = calendar ? undefined : window.setInterval(refreshVisible, 10000);
+    const timer = path === "/" ? window.setInterval(refreshVisible, 10000) : undefined;
     window.addEventListener("focus", refreshVisible);
     window.addEventListener("online", refreshVisible);
     document.addEventListener("visibilitychange", refreshVisible);
@@ -38,16 +41,23 @@ export default function App() {
       window.removeEventListener("online", refreshVisible);
       document.removeEventListener("visibilitychange", refreshVisible);
     };
-  }, [calendar, onRefresh]);
+  }, [path, onRefresh]);
 
   if (!session) return <main className="gate-screen"><div className="gate-card">
     <div className="brand-mark"><Mail size={30} /></div><h1>Flaremail</h1>
     {sessionError
       ? <><p>{sessionError}</p><button className="primary-button" onClick={() => window.location.reload()}>Reload & sign in</button></>
-      : <><span className="spin" aria-hidden="true">Loading…</span><p>Loading mailbox…</p></>}
+      : <><span className="spin" aria-hidden="true">Loading…</span><p>Loading workspace…</p></>}
     <span className="gate-caption"><LockKeyhole size={13} /> Protected by Cloudflare Access</span>
   </div></main>;
 
-  const Page = calendar ? CalendarPage : MailPage;
-  return <Page session={session} sessionError={sessionError} refresh={refresh} onRefresh={onRefresh} />;
+  const props = { session, sessionError, refresh, onRefresh };
+  switch (path) {
+    case "/calendar": return <CalendarPage {...props} />;
+    case "/calls": return <CallsPage {...props} />;
+    case "/drive": return <DrivePage {...props} />;
+    case "/office": return <DrivePage {...props} office />;
+    case "/office/edit": return <OfficeEditor {...props} />;
+    default: return <MailPage {...props} />;
+  }
 }

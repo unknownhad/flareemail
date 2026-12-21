@@ -8,6 +8,7 @@ import { consumeJobs } from "../worker/jobs";
 import { addressList, attachmentBytes, parseInboundMessage } from "../worker/mime";
 import { isIpAddress, matchesSpamRule, normalizeSpamRule } from "../worker/spam";
 import { SERVICE_CATALOG, availableServices, getService } from "../shared/services";
+import { roomLink, newRoom, meetOrigin } from "../src/calls/meet";
 import { MAX_INLINE_IMAGE_BYTES, normalizeContentId, rasterImageInfo } from "../shared/images";
 import { pngBytes } from "./image-fixture";
 
@@ -98,13 +99,24 @@ describe("spam rule boundaries", () => {
 });
 
 describe("platform service catalog", () => {
-  it("activates mail and calendar on Cloudflare only", () => {
-    expect(availableServices().map((service) => service.id)).toEqual(["mail", "calendar"]);
+  it("keeps all five active services on Cloudflare", () => {
+    expect(availableServices().map((service) => service.id)).toEqual(["mail", "calendar", "calls", "drive", "office"]);
+    for (const service of availableServices()) expect(service.providers).toEqual(["cloudflare"]);
     expect(getService("calendar")).toMatchObject({ status: "active", providers: ["cloudflare"] });
-    expect(SERVICE_CATALOG.map((service) => service.id)).toEqual(["mail", "calendar", "calls", "drive", "tasks"]);
+    expect(SERVICE_CATALOG.map((service) => service.id)).toEqual(["mail", "calendar", "calls", "drive", "office", "tasks"]);
     expect(getService("calendar")?.label).toBe("Flare Calendar");
     expect(getService("calls")?.label).toBe("Flare Calls");
     expect(getService("drive")?.label).toBe("Flare Drive");
+  });
+  it("limits meeting joins to room names on Cloudflare Meet", () => {
+    const url = newRoom();
+    expect(roomLink(url)).toBe(url);
+    expect(roomLink(`${url}/room`)).toBe(url);
+    expect(roomLink("abc123", true)).toBe(`${meetOrigin}/abc123`);
+    expect(roomLink("Studio")).toBe("");
+    for (const bad of ["//example.com/foo", `${meetOrigin}.example.com/code`, `${url}?token=example`, "new", "set-username", `${url}/other`, "room%2Fx"]) {
+      expect(roomLink(bad, true)).toBe("");
+    }
   });
 });
 

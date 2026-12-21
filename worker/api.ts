@@ -1,5 +1,6 @@
 import { handleDrafts } from "./api/drafts";
 import { handleCalendar } from "./api/calendar";
+import { handleDrive } from "./api/drive";
 import { handleMessages } from "./api/messages";
 import { submitMessage } from "./api/send";
 import { handleSpam } from "./api/spam";
@@ -38,6 +39,7 @@ export async function handleApi(request: Request, env: Env, owner: string) {
   }
 
   if (pathname.startsWith("/api/calendar/")) return handleCalendar(request, env);
+  if (pathname.startsWith("/api/drive/")) return handleDrive(request, env, owner);
 
   const spamResponse = await handleSpam(request, env, owner);
   if (spamResponse) return spamResponse;

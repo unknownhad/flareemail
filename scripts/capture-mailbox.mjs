@@ -35,10 +35,16 @@ const events = [
   ["Studio closed", "2026-01-12", "2026-01-14", "", ""],
   ["Send notes", "2026-01-16T10:00:00.000Z", "2026-01-16T11:00:00.000Z", "", ""],
   ["Project deadline", "2026-01-22", "2026-01-23", "", ""],
-  ["Workshop", "2026-01-27T09:00:00.000Z", "2026-01-27T10:00:00.000Z", "", ""],
+  ["Workshop", "2026-01-27T09:00:00.000Z", "2026-01-27T10:00:00.000Z", "https://demo.orange.cloudflare.dev/example-workshop", ""],
   ["Gallery visit", "2026-01-31T17:30:00.000Z", "2026-01-31T18:30:00.000Z", "", ""],
 ].map(([title, start, end, location, notes], index) => ({
   id: `example-event-${index}`, version: 1, title, start, end, allDay: start.length === 10, location, notes,
+}));
+const files = [
+  ["Website refresh.odt", 23805], ["January costs.ods", 34671], ["Studio workshop.odp", 1485291],
+  ["Homepage sketch.png", 524310], ["Meeting notes.txt", 2784],
+].map(([name, size], i) => ({
+  id: `example-file-${i}`, name, size, modified: now - i * 86400000, starred: i === 0 || i === 2, version: 1, trashed: false,
 }));
 const html = [
   '<img src="cid:studio-banner@example.net" alt="Studio Notes: room for the next idea" width="960">',
@@ -117,6 +123,9 @@ try {
       (!url.searchParams.get("mailbox") || address === url.searchParams.get("mailbox"));
     let data;
     if (method === "GET" && url.pathname === "/api/session") data = session;
+    else if (method === "GET" && url.pathname === "/api/drive/files") data = {
+      files: files.filter((file) => url.searchParams.get("view") !== "office" || !file.name.endsWith(".png")), hasMore: false,
+    };
     else if (method === "GET" && url.pathname === "/api/calendar/events") data = { events, hasMore: false };
     else if (method === "GET" && url.pathname === "/api/stats") data = {
       folders: ["inbox", "sent", "archive", "spam", "trash"].map((folder) => ({
@@ -193,8 +202,21 @@ try {
   await page.goto(`${origin}/calendar`);
   await expect(page.locator(".day-schedule .event-item")).toHaveCount(2);
   await capture("mail-04-calendar.png");
+  await page.goto(`${origin}/calls`);
+  await expect(page.getByRole("link", { name: /Workshop/ })).toBeVisible();
+  await capture("mail-05-calls.png");
+  await page.goto(`${origin}/drive`);
+  await expect(page.locator(".file-name")).toHaveCount(files.length);
+  await capture("mail-06-drive.png");
+  await page.goto(`${origin}/office`);
+  await expect(page.locator(".file-name")).toHaveCount(files.length - 1);
+  await capture("mail-07-office.png");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(origin);
+  await expect(page.locator(".mail-message-row")).toHaveCount(messages.length);
+  await capture("mail-08-mobile.png");
   expect(errors).toEqual([]);
-  console.log("Captured four screenshots from the local UI using synthetic mail and events. External requests, sending and backend access were blocked.");
+  console.log("Captured eight local screenshots using synthetic messages, files and events. External requests, sending and backend access were blocked.");
 } finally {
   await browser?.close();
   await app.close();

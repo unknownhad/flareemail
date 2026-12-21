@@ -21,6 +21,10 @@ The default deployment should keep mail and application data in the owner's Clou
 - [x] Scoped unread and total Inbox counts, high-contrast unread rows, and combinable unread/attachment filters.
 - [x] Reply all, plain-text forwarding with manual reattachment, bulk archive and confirmed draft discard.
 - [x] Cloudflare-hosted personal calendar with month, selected-day and agenda views, event editing and creation from email.
+- [x] Shared app switcher, mobile tabs, compact inbox and keyboard date navigation.
+- [x] Cloudflare Meet demo links, scheduling and joining from Calls and Calendar.
+- [x] Private Drive with reversible Trash, confirmed removal and versioned saves.
+- [x] Office text editing plus optional self-hosted Writer, Calc and Impress in WebAssembly.
 
 ## Before relying on it for important mail
 
@@ -100,15 +104,17 @@ Done when expired credentials do not affect email, reconnecting does not duplica
 
 ## Video calls
 
-- [ ] Choose a supported Cloudflare media/WebRTC product and confirm account availability, pricing, recording retention and permitted use before implementation.
+- [ ] Evaluate deploying Cloudflare Meet with a private Realtime SFU application. Confirm pricing, access controls, retention and permitted use before enabling private rooms.
 - [ ] Add owner-only room creation, expiring join tokens, participant controls and a clear separation between room metadata and media transport.
 - [ ] Keep calls behind a provider adapter so a future provider can replace the Cloudflare implementation without changing the calendar or mail UI.
-- [ ] Add calendar event links only after explicit confirmation; never expose permanent room tokens in URLs, logs or email bodies.
+- [x] Add meeting links to calendar events on request. No provider credentials are embedded in room links.
 - [ ] Test expired tokens, revoked rooms, reconnects, concurrent joins, recording access and provider outages.
 
 ## Platform extensions
 
-- [ ] Keep new services behind `shared/services.ts` and separate route, storage, queue and provider-adapter boundaries.
+- [x] Keep active services in `shared/services.ts` with shared navigation and feature modules.
+- [ ] Add Drive folders, resumable large uploads, quota management and recovery for orphaned objects.
+- [ ] Isolate the Office engine on a separate origin before supporting shared or untrusted documents. Test format fidelity across upstream upgrades.
 - [ ] Add a local-first implementation before enabling optional Google Calendar, Drive, Tasks or Contacts synchronization.
 - [ ] Store provider consent and refresh credentials only in private secret/config storage with minimum scopes, disconnect/revoke and expiry handling.
 - [ ] Add per-service backup, retention, export and deletion behavior before storing user data.
@@ -133,7 +139,8 @@ Done when expired credentials do not affect email, reconnecting does not duplica
 
 ## Separate design work
 
-- [ ] Evaluate multi-user/family hosting only with per-user storage authorization and cross-user isolation tests. Replacing the owner-email check with a list is not enough.
+- [x] [Assess separate instances and a shared multi-user migration](docs/ARCHITECTURE.md#multi-user-assessment).
+- [ ] Implement stable identities, ownership migration and two-user isolation tests before enabling shared hosting.
 - [ ] Investigate IMAP/POP/SMTP compatibility separately. A conventional inbound TCP mail service does not fit the current Workers HTTP/email-handler deployment and must not be presented as an all-Cloudflare feature without a supported design.
 - [ ] Choose a license, publish contribution/release guidance, and arrange an independent security review.
 

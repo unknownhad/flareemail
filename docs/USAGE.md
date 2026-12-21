@@ -5,6 +5,10 @@ Flaremail is a single-user beta for domains you own.
 ## Everyday use
 
 - Sign in through the exact owner identity allowed by Cloudflare Access.
+- Switch apps in the left rail or the bottom tabs on a phone. The menu
+  opens actions for the current app. Escape dismisses the menu.
+  **Compact view** in the inbox footer hides previews and saves the
+  density preference in this browser. Ctrl/Cmd+K focuses mail search.
 - Use **Domains** in the sidebar or **Filter mail domain** in the top bar to
   select a configured mail domain; **All domains** combines them. The address
   filter then lists addresses from that domain. Messages, folder counts and
@@ -56,9 +60,10 @@ Flaremail is a single-user beta for domains you own.
 
 ## Flare Calendar
 
-Open **Flare Calendar** from the sidebar. Select a date to see its schedule,
+Open **Flare Calendar**. Select a date to see its schedule,
 then choose **New event** or the plus next to the date. Use **Agenda** to
-list that month's events. Select an event in the schedule or agenda to edit
+list that month's events. Use arrow keys in the grid to move by day or week.
+Select an event in the schedule or agenda to edit
 it or confirm permanent deletion. If another tab has changed the event, copy
 your changes before closing the editor and refreshing the calendar.
 
@@ -74,6 +79,83 @@ This is a single owner-only calendar for all your addresses. Events are stored
 in the same Cloudflare D1 database as the mailbox index and are included in
 its backups. There is no external sync, recurrence, invitation processing or
 reminder delivery.
+
+## Flare Calls
+
+**New meeting** generates a random room URL locally. Copy it, add it to a
+personal event, or choose **Email link** to review a message before sending.
+You can also add a call to a blank event location. Calls lists scheduled
+meetings in the next 31 calendar days. A plain location stays plain text.
+
+**Join call** opens [Cloudflare Meet](https://github.com/cloudflare/meet)
+(formerly Orange Meets) on `demo.orange.cloudflare.dev`. That public demo
+uses Cloudflare Realtime SFU. It can ask for a display name and device
+permissions. Anyone with the URL can join; Flaremail's Access policy does
+not control admission, expiry or recording. Removing an event does not
+revoke a link. Avoid sensitive conversations. No Realtime account secret
+or camera permission is needed by the mailbox Worker.
+
+## Flare Drive
+
+Choose **Upload files** or drop files on the file list. Each upload gets
+its own ID, even when names match. The limit is 16 MiB per file. Search
+matches file names. Star files for quick access. Select a compatible file
+to open it in Office, or use the download arrow for the original bytes.
+Other files download as attachments. Open only files you trust.
+
+Trash keeps the contents until you restore the file or confirm **Delete
+forever**. Deletion removes access immediately. Old versions and deleted
+objects are queued for R2 cleanup in D1; if R2 is unavailable cleanup is
+retried on the next upload, save or permanent deletion. Back up both D1
+and the private `drive/` objects at a consistent point before maintenance.
+Changing `OWNER_EMAIL` does not transfer file ownership.
+
+## Flare Office
+
+**Text note** creates a UTF-8 `.txt` document. UTF-8 `.md` and `.csv`
+files also open as plain text (up to 1 MiB). The optional editor creates
+OpenDocument text, spreadsheets and presentations (`.odt`, `.ods`, `.odp`).
+It can attempt `.docx`, `.xlsx` and `.pptx` imports and exports. Keep a
+copy of originals; formatting and unsupported features may change.
+
+Use **Save to Drive** or Ctrl/Cmd+S. The embedded File menu works in the
+browser's temporary filesystem. Finish editing a cell with Enter before
+saving. There is no autosave or simultaneous editing. If another tab changes
+the file, **Save a copy** keeps your edits separate. **Download** can export
+work even if your session expires. Reloading discards unsaved changes.
+
+### Enabling the Office engine
+
+Text editing works in the standard build. To include the desktop editor
+on a private installation, use Node 24+ and prepare the verified
+[ZetaOffice](https://zetaoffice.net/) build before running setup or deploying:
+
+```sh
+npm run office:prepare -- --download
+npm run check
+npm run test:browser
+```
+
+The preparation script downloads the pinned LibreOffice-based runtime and
+[ZetaJS](https://github.com/allotropia/zetajs), checks each digest and
+packages the files in `.wrangler/flare-office-v1` outside version control.
+To use a local copy, replace `--download` with the directory containing
+`soffice.js`, `soffice.data`, `soffice.data.js.metadata`, `soffice.wasm`
+and `zeta.js`. A changed upstream build fails verification. Check upstream
+licensing, source availability and updates before redistribution. This is
+an experimental, prebuilt engine. Never open untrusted documents with it.
+
+Subsequent builds in this checkout include the runtime. Repeat preparation
+in fresh checkouts. `npm run office:prepare -- --remove` excludes it from
+future builds and leaves saved files in Drive. Deploy the new build to
+apply the change. On an existing instance, apply pending D1 migrations
+before deploying (see the [upgrade steps](../README.md#development-and-deployment)).
+
+The desktop engine runs locally in a cross-origin isolated tab. Expect
+about 81 MiB of downloads per full editor launch and at least 1 GiB of
+browser memory. Use a recent desktop browser with SharedArrayBuffer and
+DecompressionStream. The editor canvas scrolls on narrow screens.
+Neither the engine nor documents need a third-party CDN at runtime.
 
 ## Privacy and message safety
 

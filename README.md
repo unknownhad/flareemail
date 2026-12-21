@@ -1,6 +1,6 @@
 # Flaremail
 
-Webmail for your domains, running in your Cloudflare account.
+Private mail, calendar, files and document editing for your domains, running on Cloudflare.
 
 Flaremail uses Workers, Email Routing, Email Sending, D1, R2, Queues and Access.
 It supports one owner with multiple addresses. There is no mail server or
@@ -15,6 +15,10 @@ external SMTP service to maintain.
 - Unread and total Inbox counts, high-contrast unread markers, and combinable **Unread** and **Attachments** filters.
 - Read/unread, star, archive, spam and reversible Trash actions, including page-scoped bulk selection.
 - Flare Calendar with month and agenda views, private timed and all-day events, and **Add to calendar** from a message.
+- A shared app bar, mobile tabs, compact inbox view and keyboard calendar navigation.
+- Flare Calls links, calendar scheduling and upcoming calls via [Cloudflare Meet](https://github.com/cloudflare/meet) (formerly Orange Meets). **Meetings use Cloudflare's public demo. Anyone with a link can join.**
+- Flare Drive with private uploads up to 16 MiB each, name search, stars, downloads, rename and reversible Trash.
+- Flare Office with a UTF-8 text editor and [optional self-hosted LibreOffice WebAssembly](docs/USAGE.md#enabling-the-office-engine) for Writer, Calc and Impress. Files save to Drive.
 - Split reading or a full-width panel with double-click and **Expand message**.
 - Light, dark and system themes.
 - Inbox refresh every ten seconds, and when you return to the tab or reconnect.
@@ -27,8 +31,7 @@ Cloudflare currently documents [Email Sending](https://developers.cloudflare.com
 
 ## Screenshots
 
-Screenshots use example messages and addresses. Items marked **Soon** are not
-available yet. Select an image to view it full size.
+Screenshots use example messages, addresses and files. Select an image to view it full size.
 
 **Light inbox with configured-domain navigation**
 
@@ -42,6 +45,11 @@ available yet. Select an image to view it full size.
 
 [![Month view of Flare Calendar with fictional timed and all-day events](docs/screenshots/mail-04-calendar.png)](docs/screenshots/mail-04-calendar.png)
 
+| Flare Calls | Flare Drive | Flare Office |
+| --- | --- | --- |
+| [![Calls and upcoming meetings](docs/screenshots/mail-05-calls.png)](docs/screenshots/mail-05-calls.png) | [![Drive file list](docs/screenshots/mail-06-drive.png)](docs/screenshots/mail-06-drive.png) | [![Office with browser editing enabled](docs/screenshots/mail-07-office.png)](docs/screenshots/mail-07-office.png) |
+
+[View the mobile inbox](docs/screenshots/mail-08-mobile.png) ·
 [Recreate these screenshots locally](docs/screenshots/README.md#mailbox).
 
 ## Install
@@ -99,15 +107,16 @@ Browser -> Access -> Worker: JWT, owner and origin checks -> UI/API -> D1 + R2
 
 Compose -> D1: send reservation -> R2: archive -> Queue -> Email Sending
 Calendar -> Access -> Worker -> D1: personal events
+Calls -> calendar link -> Cloudflare Meet in a separate tab
+Office -> browser editor -> Drive API -> D1: file index + R2: private contents
 ```
 
 Queues contain message IDs, not mail bodies. R2 has no public URL or bucket domain. The Worker checks authentication before serving the UI, API or downloads. `workers.dev` and preview URLs are disabled.
 
 This is not end-to-end encryption. Cloudflare and account administrators can access stored messages.
 
-Mail and Flare Calendar use the same Worker, Access policy and D1 database.
-Calendar requires no extra Cloudflare bindings or external account. See
-[usage](docs/USAGE.md#flare-calendar) and the [code layout](docs/ARCHITECTURE.md).
+The five apps share one Worker and Access policy. Only the Meet room itself opens outside the private workspace.
+See [usage](docs/USAGE.md#flare-calendar) and [multi-user options](docs/ARCHITECTURE.md#multi-user-assessment).
 
 ## Search
 
@@ -155,7 +164,8 @@ installation. The project has not had an independent security audit.
 For an existing installation, back up D1 and apply migrations **before**
 deploying the updated Worker. `0003_mail_counts.sql` initializes folder counts
 from your existing mail and keeps them updated. `0004_calendar.sql` creates
-the personal events table. The setup wizard runs migrations on new installs.
+the personal events table. `0005_drive.sql` adds file metadata and deferred R2 cleanup.
+The setup wizard runs migrations on new installs. Prepare the optional [Office runtime](docs/USAGE.md#enabling-the-office-engine) in each checkout before builds that should include it.
 
 ```sh
 npm run db:remote

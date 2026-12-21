@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Clock, Trash2, X } from "lucide-react";
+import { Clock, Trash2, Video, X } from "lucide-react";
+import { newRoom, roomLink } from "../calls/meet";
 import { eventLimits, isDay, type CalendarEvent } from "../../shared/calendar";
 import { api, jsonRequest } from "../api";
 import { localDay, localInstant, localTime, shiftDay, timeZone } from "./dates";
@@ -8,27 +9,28 @@ type EditorProps = {
   day: string;
   event?: CalendarEvent;
   initialTitle?: string;
+  initialLocation?: string;
   onClose(): void;
   onChanged(event?: CalendarEvent): void;
 };
 
-function initialFields(day: string, event?: CalendarEvent, initialTitle = "") {
+function initialFields(day: string, event?: CalendarEvent, initialTitle = "", initialLocation = "") {
   const now = new Date();
   const hour = day === localDay(now) ? Math.min(23, now.getHours() + 1) : 9;
   const start = event && !event.allDay ? new Date(event.start) : new Date(`${day}T${String(hour).padStart(2, "0")}:00`);
   const end = event && !event.allDay ? new Date(event.end) : new Date(start.getTime() + 3600000);
   return {
     title: event?.title ?? initialTitle.replace(/[\x00-\x1f\x7f]/g, " ").slice(0, eventLimits.title),
-    location: event?.location ?? "", notes: event?.notes ?? "", allDay: event?.allDay ?? false,
+    location: event?.location ?? initialLocation, notes: event?.notes ?? "", allDay: event?.allDay ?? false,
     startDay: event?.allDay ? event.start : localDay(start),
     endDay: event?.allDay ? shiftDay(event.end, -1) : localDay(end),
     startTime: localTime(start), endTime: localTime(end),
   };
 }
 
-export default function EventEditor({ day, event, initialTitle, onClose, onChanged }: EditorProps) {
+export default function EventEditor({ day, event, initialTitle, initialLocation, onClose, onChanged }: EditorProps) {
   const [id] = useState(() => event?.id ?? crypto.randomUUID());
-  const [form, setForm] = useState(() => initialFields(day, event, initialTitle));
+  const [form, setForm] = useState(() => initialFields(day, event, initialTitle, initialLocation));
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
@@ -116,6 +118,10 @@ export default function EventEditor({ day, event, initialTitle, onClose, onChang
           <div className="calendar-hint"><Clock size={14} />{form.allDay ? "Includes the end date." : `Local time · ${timeZone()}`}</div>
           <label>Location<input maxLength={eventLimits.location} value={form.location} placeholder="Optional"
             onChange={(e) => setForm({ ...form, location: e.target.value })} /></label>
+          {!form.location && <button className="quiet-button add-room" type="button" onClick={() => setForm({ ...form, location: newRoom() })}>
+            <Video size={16} />Add Flare Calls link
+          </button>}
+          {roomLink(form.location) && <span className="calendar-hint">Cloudflare Meet demo · Anyone with the link can join.</span>}
           <label>Notes<textarea rows={3} maxLength={eventLimits.notes} value={form.notes} placeholder="Optional"
             onChange={(e) => setForm({ ...form, notes: e.target.value })} /></label>
           <div className="calendar-hint">Private event. No invitations will be sent.</div>

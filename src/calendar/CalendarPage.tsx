@@ -1,19 +1,17 @@
-import { useEffect, useMemo, useState } from "react";
-import { CalendarDays, ChevronLeft, ChevronRight, Clock, List, LockKeyhole, MapPin, Menu, Plus, RefreshCw } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, Clock, List, MapPin, Plus } from "lucide-react";
 import { isDay, type CalendarEvent } from "../../shared/calendar";
 import { api } from "../api";
-import { SidebarFrame } from "../components/Sidebar";
-import ThemeControl from "../components/ThemeControl";
-import type { Session } from "../types";
-import { clockLabel, dayLabel, eventDays, eventTime, localDay, monthGrid, shiftMonth, timeZone } from "./dates";
+import Workspace, { type PageProps } from "../platform/Workspace";
+import { clockLabel, dayLabel, eventDays, eventTime, localDay, monthGrid, shiftDay, shiftMonth, timeZone } from "./dates";
 import EventEditor from "./EventEditor";
+import { roomLink } from "../calls/meet";
 
-type CalendarProps = { session: Session; sessionError: string; refresh: number; onRefresh(): void };
 type EventPage = { events: CalendarEvent[]; hasMore: boolean };
 const inRange = (day: string) => isDay(day) && day >= "1001-01-01" && day <= "9998-12-31";
 const fullDate = (day: string) => dayLabel(day, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
 
-function useCalendar(query: string, refresh: number) {
+export function useCalendar(query: string, refresh: number) {
   const [result, setResult] = useState<{ query: string; events: CalendarEvent[] }>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -44,21 +42,29 @@ function useCalendar(query: string, refresh: number) {
 }
 
 function EventItem({ event, onEdit }: { event: CalendarEvent; onEdit(event: CalendarEvent): void }) {
-  return <button className={`event-item ${event.allDay ? "all-day" : ""}`} onClick={() => onEdit(event)}>
+  const room = roomLink(event.location);
+  return <div><button className={`event-item ${event.allDay ? "all-day" : ""}`} onClick={() => onEdit(event)}>
     <span className="event-time">{eventTime(event)}</span>
     <strong>{event.title}</strong>
-    {event.location && <span className="event-location"><MapPin size={13} />{event.location}</span>}
+    {event.location && <span className="event-location"><MapPin size={13} />{room ? "Cloudflare Meet" : event.location}</span>}
     {event.notes && <span className="event-notes">{event.notes}</span>}
-  </button>;
+  </button>
+    {room && <a className="quiet-button" href={room} target="_blank" rel="noopener noreferrer">Join call ↗</a>}
+  </div>;
 }
 
-export default function CalendarPage({ session, sessionError, refresh, onRefresh }: CalendarProps) {
-  const [mobileMenu, setMobileMenu] = useState(false);
+export default function CalendarPage({ session, sessionError, refresh, onRefresh }: PageProps) {
+  const activeDay = useRef<HTMLButtonElement>(null);
+  const focusDate = useRef(false);
   const [selected, setSelected] = useState(() => {
     const hash = window.location.hash.slice(1);
     return inRange(hash) ? hash : localDay();
   });
   const [agenda, setAgenda] = useState(false);
+  useEffect(() => {
+    if (focusDate.current) activeDay.current?.focus();
+    focusDate.current = false;
+  }, [selected]);
   const [editor, setEditor] = useState<{ event?: CalendarEvent }>();
   const month = selected.slice(0, 7);
   const grid = useMemo(() => monthGrid(month), [month]);
@@ -78,10 +84,8 @@ export default function CalendarPage({ session, sessionError, refresh, onRefresh
     if (!inRange(day)) return;
     setSelected(day);
     window.history.replaceState(null, "", `#${day}`);
-    setMobileMenu(false);
   }
   function add() {
-    setMobileMenu(false);
     setEditor({});
   }
   const edit = (event: CalendarEvent) => setEditor({ event });
@@ -91,23 +95,15 @@ export default function CalendarPage({ session, sessionError, refresh, onRefresh
     <button className="secondary-button" onClick={add}><Plus size={15} />Add event</button>
   </div>;
 
-  return <div className="app calendar-app">
-    <SidebarFrame session={session} mobileMenu={mobileMenu} service="calendar" onPrimary={add}>
-      <label className="calendar-jump"><span className="section-label">JUMP TO DATE</span>
+  return <Workspace service="calendar" session={session} sessionError={sessionError} onRefresh={onRefresh} refreshing={loading}
+    primary={{ label: "New event", icon: CalendarPlus, run: add }} sidebar={(close) => <>
+      <label className="calendar-jump"><span className="section-label">Jump to date</span>
         <input type="date" aria-label="Jump to date" min="1001-01-01" max="9998-12-31" value={selected}
-          onChange={(e) => { if (inRange(e.target.value)) { select(e.target.value); setAgenda(false); } }} />
+          onChange={(e) => { if (inRange(e.target.value)) { select(e.target.value); setAgenda(false); close(); } }} />
       </label>
       <div className="calendar-zone"><Clock size={15} /><div>Local time<br /><strong>{timeZone()}</strong></div></div>
-    </SidebarFrame>
-    {mobileMenu && <button className="sidebar-scrim" aria-label="Close navigation" onClick={() => setMobileMenu(false)} />}
-    <main className="workspace calendar-workspace">
-      <header className="topbar">
-        <button className="icon-button mobile-menu-button" aria-label="Open navigation" onClick={() => setMobileMenu(true)}><Menu size={21} /></button>
-        <h1><CalendarDays size={21} />Flare Calendar</h1>
-        <button className="icon-button" title="Refresh calendar" aria-label="Refresh calendar" onClick={onRefresh}><RefreshCw size={16} className={loading ? "spin" : ""} /></button>
-        <ThemeControl />
-        <span className="private-badge"><LockKeyhole size={13} />Private calendar</span>
-      </header>
+      <div className="calendar-key"><span><i />Timed event</span><span><i />All day</span></div>
+    </>}>
       <div className="calendar-toolbar">
         <h2 aria-live="polite">{monthTitle}</h2>
         <div className="month-navigation">
@@ -121,7 +117,6 @@ export default function CalendarPage({ session, sessionError, refresh, onRefresh
         </div>
         <button className="primary-button calendar-add" onClick={add}><Plus size={16} />New event</button>
       </div>
-      {sessionError && <div role="alert" className="error-banner">{sessionError}<button className="quiet-button" onClick={() => window.location.reload()}>Reload & reconnect</button></div>}
       {error && <div role="alert" className="error-banner">{error}<button className="quiet-button" onClick={onRefresh}>Try again</button></div>}
       {agenda ? <section className="month-agenda" key={month} aria-label="Monthly agenda" aria-busy={loading}>
         {agendaDays.map(({ day, items }) => <div className="agenda-day" key={day}>
@@ -135,6 +130,14 @@ export default function CalendarPage({ session, sessionError, refresh, onRefresh
         <section className="month-grid" aria-label={monthTitle} aria-busy={loading}>
           {grid.days.slice(0, 7).map((day) => <div className="weekday" key={`label-${day}`}>{dayLabel(day, { weekday: "short" })}</div>)}
           {days.map(({ day, items }) => <button key={day} className={`calendar-day ${day.startsWith(month) ? "" : "outside"} ${day === today ? "today" : ""}`}
+            ref={day === selected ? activeDay : undefined} tabIndex={selected === day ? 0 : -1}
+            onKeyDown={(e) => {
+              const delta: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+              if (!delta[e.key]) return;
+              e.preventDefault();
+              const next = shiftDay(day, delta[e.key]);
+              if (inRange(next)) { focusDate.current = true; select(next); }
+            }}
             aria-pressed={selected === day} aria-current={day === today ? "date" : undefined} disabled={!inRange(day)}
             aria-label={`${fullDate(day)}, ${items.length} event${items.length === 1 ? "" : "s"}`} onClick={() => select(day)}>
             <span className="day-number">{Number(day.slice(-2))}</span>
@@ -154,12 +157,10 @@ export default function CalendarPage({ session, sessionError, refresh, onRefresh
           {!selectedItems.length && empty("No events on this day.")}
         </section>
       </div>}
-      <div className="workspace-footer"><span><LockKeyhole size={12} />Owner-only calendar</span><span>Storage: D1</span></div>
-    </main>
     {editor && <EventEditor event={editor.event} day={selected} onClose={() => setEditor(undefined)} onChanged={(event) => {
       setEditor(undefined);
       if (event) select(eventDays(event).first);
       onRefresh();
     }} />}
-  </div>;
+  </Workspace>;
 }

@@ -1,17 +1,22 @@
 # Code layout
 
-Mail and Flare Calendar share authentication and navigation. They have separate
-UI and API modules. Flare Calls, Flare Drive and Tasks are planned; their
-catalog entries are disabled.
+Mail, Calendar, Calls, Drive and Office share the authenticated application
+frame in `src/platform/Workspace.tsx`. Only the inbox polls every ten seconds.
+Tasks remains outside the active navigation.
 
 ## Boundaries
 
 ```text
 shared/services.ts       provider-neutral service catalog
 shared/calendar.ts       calendar event format and shared limits
+shared/drive.ts          file metadata, editable formats and limits
 src/platform/            client shell, service navigation and shared UX
 src/MailPage.tsx          mailbox state, selection and refresh
 src/calendar/             calendar views, date conversion and shared event editor
+src/calls/                Cloudflare Meet URL handling, scheduling and join UI
+src/drive/                file browser, uploads, downloads and Office launcher
+src/office/               text and WebAssembly editors, export and save
+public/office-thread.js   UNO bridge for the optional editor
 src/components/           reusable UI components
 src/MessageBody.tsx       mail-specific untrusted-content rendering
 worker/api.ts             authenticated API entry point and feature dispatch
@@ -32,8 +37,8 @@ The repository is `flareemail` and the display name is Flaremail. Internal
 package and resource names and `EMAILFLARE_*` configuration remain unchanged
 for compatibility.
 `src/theme.tsx` owns the light/dark/system preference, startup initialization,
-OS changes and cross-tab synchronization. Only `flaremail.theme` is stored in
-the browser; storage errors must not block mailbox access.
+OS changes and cross-tab synchronization. Browser preferences are
+`flaremail.theme` and `flaremail.compact`. Storage errors must not block access.
 
 `src/themes.css` contains palette tokens and theme overrides. New UI surfaces
 should use these tokens instead of adding unrelated dark-mode logic.
@@ -55,9 +60,7 @@ not a server-side fetch proxy.
    Do not reuse `messages`, `attachments` or mail objects for unrelated data.
 5. Add migrations, authorization tests, malformed-input tests, browser tests
    and provider-mocked integration tests before enabling the catalog entry.
-6. Turn on the entry only when the feature is complete. Planned entries are
-   visible as non-interactive placeholders and do not create credentials,
-   routes or external connections.
+6. Keep planned entries out of the app switcher until their workflows work.
 
 Authentication and origin checks apply to every route. Shared authentication
 does not grant a feature access to another feature's storage. Multi-user
@@ -102,11 +105,78 @@ The reader opens the same editor with the message subject as a suggested title.
 Calendar text is displayed as plain text. There is no calendar provider, mail
 queue job or automatic invitation handling.
 
-Video calls should be an adapter boundary, not a promise that the DNS
-orange-cloud proxy itself provides conferencing. A future implementation can
-use a supported Cloudflare media/WebRTC product (for example Calls or Stream
-where enabled), while keeping room, participant and recording metadata in
-feature-owned storage. The UI should not depend directly on a vendor SDK.
+`src/calls/meet.ts` accepts a room code or an exact HTTPS room URL on the
+[Cloudflare Meet demo](https://github.com/cloudflare/meet). An explicit
+join opens it with no opener or referrer. A URL is generated locally and is
+persisted only if the owner saves an event or message. There is no media
+proxy, meeting-account integration, recording store or invitation sender.
+For private meetings use a separate Meet deployment with Realtime SFU
+credentials and its own admission policy. Do not give guests mailbox access.
+
+## Drive and Office
+
+Drive saves a new object at `drive/<file UUID>/<revision UUID>` and publishes
+the pointer with a conditional D1 write. Every file lookup and mutation
+checks the verified owner; `version` covers metadata and contents. Old
+objects are retired by triggers into `drive_cleanup` in the same transaction.
+The Worker retries bounded R2 deletes on writes. If a Worker stops between
+the R2 upload and D1 commit, an unreferenced object can remain. Reconcile
+against a consistent D1 snapshot before removing any such bytes. A D1-only
+rollback cannot restore a deleted object.
+
+`/office/edit` is a separate page load for each document. The optional
+[ZetaOffice](https://github.com/allotropia/zetajs/tree/main/examples/web-office)
+build uses a 1 GiB shared memory allocation. Workers have a
+[128 MB isolate limit and 25 MiB per static file](https://developers.cloudflare.com/workers/platform/limits/).
+The preparation script verifies five source files, substitutes static
+JavaScript bindings for Emscripten's dynamic function generators and splits
+the gzipped WASM and data across six assets. Vite includes only the named
+assets in prepared builds. The browser reconstructs them in memory on demand.
+No Office binary is linked into the Worker or stored in the public repository.
+
+Only the editor and its `soffice.js` worker receive COOP/COEP and CSP
+`wasm-unsafe-eval`. JavaScript `unsafe-eval` stays disabled. The UNO bridge
+uses fixed in-memory paths, disallows macros and suppresses external document
+updates when opening a file. Cross-origin isolation enables threads; the
+editor is still on the same origin as the private app. Treat this
+experimental engine as trusted application code, keep it current and open
+only trusted documents. Before processing arbitrary shared files, move the
+engine to a dedicated origin with no mailbox credentials.
+
+## Multi-user assessment
+
+**For a small team today, provision separate instances.** Give each person a
+distinct Worker, hostname, Access application/audience and exact owner policy,
+D1 database, private R2 bucket, Queue and dead-letter queue. Assign each
+receiving alias to one instance, verify its allowed senders and set forwarding
+per person. This keeps private accounts separate with the existing installer.
+It adds deployment and backup work per person. Account administrators retain
+infrastructure access. Meetings can use shared links; files, mailboxes and
+events stay separate.
+
+**One shared deployment needs a migration first.** The current application
+maps a verified email to the sole configured owner. Mail, drafts, search,
+counts, rules and calendar events have no tenant boundary. Changing the Access
+policy and accepting a second address would expose the first owner's data.
+Drive has owner-scoped queries, but its email key also needs a stable identity
+before email changes or reassignment. Keep owner-only checks in place.
+
+1. Map verified Access issuer and subject to an immutable user ID with active
+   membership and explicit permissions for each mailbox, sending alias and
+   calendar. Bind each incoming recipient to one tenant server-side.
+2. Back up D1 and R2 together. Assign existing rows and objects to the
+   original owner, including FTS joins, counters, drafts, attachments, spam
+   rules, events, Drive revisions, rate limits and idempotency records.
+   Rebuild indexes and triggers with tenant keys. Reconcile row counts and
+   object ownership before inviting anyone.
+3. Pass the authenticated principal to every API query and mutation. Bind
+   R2 reads to authorized metadata; scope cleanup and delivery jobs, recheck
+   permissions before sending and revoke access on membership removal.
+4. Test with two real test identities in staging. Verify isolation of list,
+   search, count, detail, bulk changes, attachment and file downloads, stale
+   writes, calendar joins, sender permissions, retries and restore. Exercise
+   explicit sharing and revocation separately. Keep public meeting admission
+   independent from workspace permissions.
 
 ## Mail privacy and spam
 

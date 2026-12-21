@@ -10,6 +10,7 @@
     "dev:worker": "node scripts/wrangler.mjs dev",
     "setup": "node installer/server.mjs",
     "build": "vite build",
+    "office:prepare": "node scripts/prepare-office.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run && npm run test:installer && npm run test:release",
     "test:installer": "node --test test/installer.test.mjs",

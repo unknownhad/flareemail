@@ -1,4 +1,4 @@
-import { CalendarDays, Cloud, HardDrive, Mail, ListTodo, Video, type LucideIcon } from "lucide-react";
+import { CalendarDays, Cloud, FilePenLine, HardDrive, Mail, ListTodo, Video, type LucideIcon } from "lucide-react";
 import {
   SERVICE_CATALOG,
   availableServices,
@@ -24,6 +24,7 @@ export const serviceIcons: Record<ServiceId, LucideIcon> = {
   calendar: CalendarDays,
   calls: Video,
   drive: HardDrive,
+  office: FilePenLine,
   tasks: ListTodo,
 };
 
