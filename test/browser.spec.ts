@@ -518,21 +518,33 @@ test("Flare Office round-trips a text document through Drive and preserves confl
   expect(state.errors).toEqual([]);
 });
 
-for (const [type, part] of [["docx", "word/document.xml"], ["xlsx", "xl/worksheets/sheet1.xml"], ["pptx", "ppt/slides/slide1.xml"]]) {
-  test(`Web Office edits a real ${type} in a worker and saves it twice without WASM`, async ({ page }) => {
+const officeFiles = [
+  ["docx", ".de-page [data-pa]", "word/document.xml"],
+  ["xlsx", ".de-fx-input", "xl/worksheets/sheet1.xml"],
+  ["pptx", ".de-slide-frame [data-sid]", "ppt/slides/slide1.xml"],
+] as const;
+
+async function returnToEdit(page: Page) {
+  await page.getByTitle("Switch to viewing").click();
+  await page.getByTitle("Edit document").click();
+  await expect(page.locator(".de-ebar")).toBeVisible();
+}
+
+for (const [type, field, part] of officeFiles) {
+  const xml = (bytes: Buffer) => {
+    const parts = unzipSync(bytes);
+    return strFromU8(parts[part]) + (parts["xl/sharedStrings.xml"] ? strFromU8(parts["xl/sharedStrings.xml"]) : "");
+  };
+
+  test(`Web Office switches views and edits a real ${type} in a worker without WASM`, async ({ page }) => {
     const state = await fixtures(page);
     await page.goto(`/office/edit?new=${type}`);
     const save = page.getByRole("button", { name: "Save to Drive" });
     await expect(save).toBeEnabled({ timeout: 15000 });
     await page.getByLabel("Autosave").uncheck();
+    await returnToEdit(page);
     await page.getByLabel("File name").fill("Studio");
-    if (type === "docx") {
-      await page.locator(".de-page [data-pa]").first().click();
-    } else if (type === "xlsx") {
-      await page.locator(".de-fx-input").click();
-    } else {
-      await page.locator(".de-slide-frame [data-sid]").first().click();
-    }
+    await page.locator(field).first().click();
     await page.keyboard.type("Studio review", { delay: 25 });
     if (type === "xlsx") {
       await expect(page.locator(".de-fx-input")).toHaveValue("Studio review");
@@ -541,23 +553,337 @@ for (const [type, part] of [["docx", "word/document.xml"], ["xlsx", "xl/workshee
     await save.click();
     const status = page.locator(".edit-status");
     await expect(status).toHaveText("Saved to Drive");
+    if (type === "xlsx") await expect(page.locator(".de-cell-sink")).toBeFocused();
     const item = [...state.files.values()][0];
     expect(item.file.name).toBe(`Studio.${type}`);
-    const xml = (bytes: Buffer) => {
-      const parts = unzipSync(bytes);
-      return strFromU8(parts[part]) + (parts["xl/sharedStrings.xml"] ? strFromU8(parts["xl/sharedStrings.xml"]) : "");
-    };
     expect(xml(item.body)).toContain("Studio review");
     await page.reload();
     await expect(save).toBeEnabled();
     await expect(page.locator(".de-main")).toContainText("Studio review");
+    await returnToEdit(page);
+    if (type === "docx") await expect(page.getByTitle("Paragraph style")).toBeEnabled();
+    if (type === "xlsx") await expect(page.locator(".de-cell-sink")).toBeFocused();
     await save.click();
     await expect.poll(() => state.files.get(item.file.id)?.file.version).toBe(2);
     expect(xml(state.files.get(item.file.id)!.body)).toContain("Studio review");
     expect(state.network.some((url) => url.includes("/office-engine/soffice"))).toBe(false);
     expect(state.errors).toEqual([]);
   });
+
+  test(`Web Office keeps typing in ${type} during a save and commits font size on Ctrl+S`, async ({ page }) => {
+    const state = await fixtures(page);
+    await page.setViewportSize({ width: 1800, height: 960 });
+    await page.goto(`/office/edit?new=${type}`);
+    const save = page.getByRole("button", { name: "Save to Drive" });
+    const status = page.locator(".edit-status");
+    await expect(save).toBeEnabled({ timeout: 15000 });
+    await page.getByLabel("Autosave").uncheck();
+    const input = page.locator(field).first();
+    await input.click();
+    await page.keyboard.type("First");
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route("**/api/drive/files/*", async (route) => { await held; await route.fallback(); }, { times: 1 });
+    const started = page.waitForRequest("**/api/drive/files/*");
+    await save.click();
+    await started;
+    try {
+      await expect(status).toHaveText("Saving…");
+      if (type === "xlsx") {
+        await input.click();
+        await page.keyboard.press("End");
+      }
+      await page.keyboard.type("Second");
+      await page.keyboard.press("Control+s");
+    } finally { release(); }
+    await expect(status).toHaveText("Unsaved changes");
+    const current = () => [...state.files.values()][0];
+    expect(xml(current().body)).toContain("First");
+    expect(xml(current().body)).not.toContain("Second");
+    if (type === "xlsx") {
+      await expect(input).toHaveValue("FirstSecond");
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("ArrowUp");
+    } else await page.keyboard.press("Shift+Home");
+    await page.getByTitle("Font size", { exact: true }).click();
+    await page.keyboard.type("27");
+    await page.keyboard.press("Control+s");
+    await expect(status).toHaveText("Saved to Drive");
+    expect(current().file.version).toBe(2);
+    expect(xml(current().body)).toContain("FirstSecond");
+    const size = { docx: 'w:sz w:val="54"', xlsx: 'sz val="27"', pptx: 'sz="2700"' }[type];
+    const styles = strFromU8(unzipSync(current().body)[type === "xlsx" ? "xl/styles.xml" : part]);
+    expect(styles).toContain(size);
+    if (type === "xlsx") expect(styles).toContain('cellStyle name="Normal"');
+    await page.reload();
+    await expect(page.locator(".de-main")).toContainText("FirstSecond");
+    expect(state.errors).toEqual([]);
+  });
 }
+
+test("Web Office restores the document selection after View and keeps typing through toolbar actions", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.setViewportSize({ width: 1880, height: 960 });
+  await page.goto("/office/edit?new=docx");
+  const save = page.getByRole("button", { name: "Save to Drive" });
+  await expect(save).toBeEnabled({ timeout: 15000 });
+  await page.getByLabel("Autosave").uncheck();
+  const pages = page.locator(".de-pages");
+  await expect(pages).toBeFocused();
+  await page.keyboard.type("Schedule");
+  await save.click();
+  await expect(page.locator(".edit-status")).toHaveText("Saved to Drive");
+  await expect(pages).toBeFocused();
+  await page.keyboard.press("Shift+Home");
+  await returnToEdit(page);
+  await page.getByTitle("Bold (Ctrl+B)").click();
+  await page.getByTitle("Italic (Ctrl+I)").click();
+  await expect(pages.getByText("Schedule")).toHaveCSS("font-weight", "700");
+  await page.keyboard.press("End");
+  await page.getByLabel("Zoom in").click();
+  await page.getByRole("button", { name: "Focus mode" }).click();
+  await expect(pages).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.getByTitle("Insert table", { exact: true }).click();
+  await page.locator(".de-gridpick button").nth(9).click(); // 2 × 2
+  await expect(pages.locator("tr")).toHaveCount(2);
+  await page.keyboard.type("Item");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("Price");
+  await page.getByTitle("Table", { exact: true }).click();
+  await page.getByRole("option", { name: "Insert row below" }).click();
+  await page.getByTitle("Undo (Ctrl+Z)").click();
+  await expect(pages.locator("tr")).toHaveCount(2);
+  await page.getByTitle("Redo (Ctrl+Y)").click();
+  await expect(pages.locator("tr")).toHaveCount(3);
+  await save.click();
+  await expect(page.locator(".edit-status")).toHaveText("Saved to Drive");
+  const xml = strFromU8(unzipSync([...state.files.values()][0].body)["word/document.xml"]);
+  for (const text of ["Schedule", "<w:b", "<w:i", "<w:tbl>", "Item", "Price"]) expect(xml).toContain(text);
+  await page.reload();
+  await expect(pages.locator("tr")).toHaveCount(3);
+  await expect(pages).toContainText("Price");
+  expect(state.errors).toEqual([]);
+});
+
+test("Web Office saves a new link immediately and keeps its text through comments and symbols", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.setViewportSize({ width: 1800, height: 960 });
+  await page.goto("/office/edit?new=docx");
+  const save = page.getByRole("button", { name: "Save to Drive" });
+  const pages = page.locator(".de-pages");
+  await expect(save).toBeEnabled({ timeout: 15000 });
+  await page.getByLabel("Autosave").uncheck();
+  await pages.locator("[data-pa]").first().click();
+  await page.keyboard.type("Plan");
+  await page.keyboard.press("Shift+Home");
+  await page.getByTitle("Insert link").click();
+  await page.locator(".de-dialog input").fill("https://example.org/plan");
+  await page.getByRole("button", { name: "Apply" }).click();
+  await page.keyboard.press("Control+s");
+  await expect(page.locator(".edit-status")).toHaveText("Saved to Drive");
+  const parts = () => unzipSync([...state.files.values()][0].body);
+  expect(strFromU8(parts()["word/document.xml"])).toContain("<w:hyperlink");
+  expect(strFromU8(parts()["word/_rels/document.xml.rels"])).toContain("https://example.org/plan");
+  expect(strFromU8(parts()["docProps/core.xml"])).toContain("coreProperties");
+  await page.getByTitle("File", { exact: true }).click();
+  await page.getByRole("option", { name: "Document details" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Word document");
+  await page.keyboard.press("Escape");
+  await expect(pages).toBeFocused();
+  await page.getByTestId("de-comments-toggle").click();
+  await page.locator(".de-cm-panel").getByTitle("Comment on the selection").click();
+  await page.locator(".de-cm-panel textarea").fill("Check dates");
+  await page.keyboard.press("Control+Enter");
+  await page.getByTitle("Close comments").click();
+  await expect(pages).toBeFocused();
+  await page.keyboard.press("End");
+  await page.getByTitle("Special characters").click();
+  await page.getByTitle("U+00A9").click();
+  await save.click();
+  await expect(page.locator(".edit-status")).toHaveText("Saved to Drive");
+  expect(strFromU8(parts()["word/comments.xml"])).toContain("Check dates");
+  await page.reload();
+  await expect(pages).toContainText("Plan©");
+  expect(state.errors).toEqual([]);
+});
+
+test("Web Office cancels a pending cell and saves a sheet rename without leaving the field", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.goto("/office/edit?new=xlsx");
+  const save = page.getByRole("button", { name: "Save to Drive" });
+  const status = page.locator(".edit-status");
+  await expect(save).toBeEnabled({ timeout: 15000 });
+  await page.getByLabel("Autosave").uncheck();
+  await save.click();
+  await expect(status).toHaveText("Saved to Drive");
+  await returnToEdit(page);
+  await expect(page.locator(".de-cell-sink")).toBeFocused();
+  await page.keyboard.type("Discard");
+  await expect(page.locator(".de-fx-input")).toHaveValue("Discard");
+  await expect(status).toHaveText("Unsaved changes");
+  await page.keyboard.press("Escape");
+  await expect(status).toHaveText("Saved to Drive");
+  await page.getByRole("tab").first().dblclick();
+  await page.locator(".de-tab-input").fill("Overview");
+  await expect(status).toHaveText("Unsaved changes");
+  await page.keyboard.press("Control+s");
+  await expect(status).toHaveText("Saved to Drive");
+  const parts = unzipSync([...state.files.values()][0].body);
+  expect(strFromU8(parts["xl/workbook.xml"])).toContain('name="Overview"');
+  await page.reload();
+  await expect(page.getByRole("tab", { name: "Overview" })).toBeVisible();
+  await expect(page.locator(".de-fx-input")).toHaveValue("");
+  expect(state.errors).toEqual([]);
+});
+
+test("Web Office lets Backspace edit text without navigating away while a slide is added", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.goto("/office/edit?new=pptx");
+  const save = page.getByRole("button", { name: "Save to Drive" });
+  const slides = page.locator(".de-slide-frame");
+  await expect(save).toBeEnabled({ timeout: 15000 });
+  await page.getByLabel("Autosave").uncheck();
+  await slides.first().locator("[data-sid]").first().click();
+  await page.keyboard.type("ProjectX");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Escape"); // finish text editing
+  await page.keyboard.press("Escape"); // deselect the shape
+  const canvas = page.locator(".de-main .de-scroll");
+  await expect(canvas).toBeFocused();
+  // Chromium doesn't use Backspace for history. Observe cancellation of
+  // the real key event so the WebKit behavior is covered here as well.
+  await canvas.evaluate((element) => {
+    window.addEventListener("keydown", (event) => {
+      if (event.key === "Backspace") element.setAttribute("data-backspace", String(event.defaultPrevented));
+    });
+  });
+  await page.keyboard.press("Control+m");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Backspace");
+  await expect(canvas).toHaveAttribute("data-backspace", "true");
+  await expect(slides).toHaveCount(2);
+  await save.click();
+  await expect(page.locator(".edit-status")).toHaveText("Saved to Drive");
+  await page.reload();
+  await expect(slides).toHaveCount(2);
+  await expect(slides.first()).toHaveText("Project");
+  expect(state.errors).toEqual([]);
+});
+
+test.describe("Office touch controls", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test("document tools stay reachable at 320px and in short landscape windows", async ({ page }) => {
+    const state = await fixtures(page);
+    await page.setViewportSize({ width: 320, height: 680 });
+    await page.goto("/office/edit?new=docx");
+    const save = page.getByRole("button", { name: "Save to Drive" });
+    await expect(save).toBeEnabled({ timeout: 15000 });
+    await page.getByLabel("Autosave").uncheck();
+    const pages = page.locator(".de-pages");
+    await pages.locator("[data-pa]").first().tap();
+    await page.getByTitle("Switch to viewing").tap();
+    const focus = page.getByRole("button", { name: "Focus mode" });
+    await focus.tap();
+    await page.getByTitle("Edit document").tap();
+    await focus.tap();
+    await expect(pages).toBeFocused();
+    await page.keyboard.type("Red bean Red fruit");
+    const tool = async (title: string) => {
+      await page.getByTitle("More tools").tap();
+      await page.getByTitle(title).tap();
+    };
+    await tool("Find & replace");
+    await expect(page.locator(".de-ebar-more")).toHaveCount(0);
+    const find = page.locator(".de-find");
+    await expect(find).toBeInViewport({ ratio: 1 });
+    await find.getByLabel("Find", { exact: true }).fill("Red");
+    await find.getByTitle("Replace", { exact: true }).tap();
+    await find.getByLabel("Replace with").fill("Blue");
+    await find.getByRole("button", { name: "All", exact: true }).tap();
+    await find.getByTitle("Close").tap();
+    await expect(pages).toBeFocused();
+    await expect(pages).toContainText("Blue bean Blue fruit");
+    await page.keyboard.press("Control+End");
+    await tool("Special characters");
+    await expect(page.locator(".de-symbols button").last()).toBeInViewport({ ratio: 1 });
+    await page.getByTitle("U+00A9").tap();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".de-ebar-more")).toHaveCount(0);
+    await tool("Page setup");
+    await expect(page.locator(".de-dialog")).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Escape");
+    await expect(pages).toBeFocused();
+    await page.setViewportSize({ width: 700, height: 320 });
+    await tool("Header & footer");
+    await page.locator(".de-hfd textarea").first().fill("Company");
+    await page.locator(".de-dialog").getByRole("button", { name: "Apply" }).tap();
+    await expect(pages).toContainText("Company");
+    await expect(pages).toBeFocused();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type("Edited");
+    await save.tap();
+    await expect(page.locator(".edit-status")).toHaveText("Saved to Drive");
+    await page.reload();
+    for (const text of ["Company", "Blue bean Blue fruit", "©", "Edited"]) await expect(pages).toContainText(text);
+    expect(state.errors).toEqual([]);
+  });
+
+  test("Escape cancels a spreadsheet function chosen under More tools", async ({ page }) => {
+    const state = await fixtures(page);
+    await page.goto("/office/edit?new=xlsx");
+    const save = page.getByRole("button", { name: "Save to Drive" });
+    await expect(save).toBeEnabled({ timeout: 15000 });
+    await page.getByTitle("More tools").tap();
+    await page.getByTitle("Functions").tap();
+    await page.getByRole("option", { name: "SUM", exact: true }).tap();
+    await expect(page.locator(".de-ebar-more")).toHaveCount(0);
+    await expect(page.locator(".de-fx-input")).toHaveValue("=SUM(");
+    await expect(page.locator(".edit-status")).toHaveText("Unsaved changes");
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".de-fx-input")).toHaveValue("");
+    await expect(page.locator(".edit-status")).toHaveText("New file");
+    await page.keyboard.type("42");
+    await save.tap();
+    await expect(page.locator(".edit-status")).toHaveText("Saved to Drive");
+    const xml = strFromU8(unzipSync([...state.files.values()][0].body)["xl/worksheets/sheet1.xml"]);
+    expect(xml).toContain("<v>42</v>");
+    expect(xml).not.toContain("SUM");
+    expect(state.errors).toEqual([]);
+  });
+
+  test("a slide can be typed in, duplicated, presented and edited again without a keyboard exit", async ({ page }) => {
+    const state = await fixtures(page);
+    await page.goto("/office/edit?new=pptx");
+    const save = page.getByRole("button", { name: "Save to Drive" });
+    await expect(save).toBeEnabled({ timeout: 15000 });
+    await page.getByLabel("Autosave").uncheck();
+    const titles = page.locator(".de-slide-frame [data-sid]");
+    await titles.first().tap();
+    await expect(page.locator(".de-txt-edit")).toBeFocused();
+    await page.keyboard.type("Deck title");
+    await page.getByTitle("Slide", { exact: true }).tap();
+    await page.getByRole("option", { name: /Duplicate slide/ }).tap();
+    await expect(page.locator(".de-slide-frame")).toHaveCount(2);
+    await page.getByTitle("More tools").tap();
+    await page.getByTitle("Present", { exact: true }).tap();
+    await page.getByRole("option", { name: /From beginning/ }).tap();
+    await expect(page.locator(".de-present")).toContainText("Deck title");
+    await page.getByRole("button", { name: "Exit slideshow" }).tap();
+    await expect(page.locator(".de-present")).toHaveCount(0);
+    await titles.first().tap();
+    await expect(page.locator(".de-txt-edit")).toBeFocused();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" updated");
+    await save.tap();
+    await expect(page.locator(".edit-status")).toHaveText("Saved to Drive");
+    await page.reload();
+    await expect(page.locator(".de-slide-frame").first()).toContainText("Deck title updated");
+    await expect(page.locator(".de-slide-frame").nth(1)).toContainText("Deck title");
+    expect(state.errors).toEqual([]);
+  });
+});
 
 test("Web Office autosaves after typing, keeps edits after download and recovers from a conflict", async ({ page }) => {
   const state = await fixtures(page);

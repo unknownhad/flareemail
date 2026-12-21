@@ -1,5 +1,5 @@
-import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import type { ViewerController } from "@p10node/office-engine";
+import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import type { EditorCommands } from "./WebEditor";
 import { ArrowLeft, CloudCheck, Copy, Download, FileWarning, LoaderCircle, Maximize2, Minimize2, Save } from "lucide-react";
 import { desktopTypes, driveEndpoint, extension, fileId, nameLimit, officeLimit, textLimit, textTypes, validName, type DriveFile } from "../../shared/drive";
 import type { PageProps } from "../platform/Workspace";
@@ -17,6 +17,19 @@ const initialNames: Record<string, string> = {
   odt: "Untitled document", ods: "Untitled spreadsheet", odp: "Untitled presentation",
 };
 type SaveMode = "save" | "copy" | "download";
+const toolbarInput = ".web-office .de-size-input, .web-office .de-tab-input";
+const draftInput = `${toolbarInput}, .web-office .de-fx-input, .web-office .de-cell-edit`;
+
+// A pointer click on a command should leave typing and undo at the caret.
+// Allow fields that commit on blur (e.g. a sheet's formula bar) to do so.
+function keepCaret(event: MouseEvent<HTMLElement>) {
+  if (event.button === 0 && event.target instanceof Element &&
+      event.target.closest(".edit-actions button, .autosave, .web-office .de-zoom, .web-office .de-cm-toggle, .web-office .de-cm-bar button") &&
+      document.activeElement?.matches(".editor-sheet > textarea, .web-office [contenteditable=true], .web-office .de-cell-sink, .web-office .de-main .de-scroll")) {
+    event.preventDefault();
+  }
+}
+
 class EditorBoundary extends Component<{ children: ReactNode; onFailed(message: string): void }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
@@ -38,13 +51,14 @@ export default function OfficeEditor({ sessionError }: PageProps) {
   const [error, setError] = useState("");
   const [focused, setFocused] = useState(false);
   const [edited, setEdited] = useState(false);
+  const [pendingInput, setPendingInput] = useState(false);
   const [downloadOnly, setDownloadOnly] = useState(false);
   const [renamed, setRenamed] = useState(false);
   const [auto, setAuto] = useState(!desktop && !params.has("id") && params.has("new"));
   const lastInput = useRef(0);
   const canvas = useRef<HTMLCanvasElement>(null);
   const engine = useRef<Engine>(undefined);
-  const commands = useRef<ViewerController | null>(null);
+  const commands = useRef<EditorCommands | null>(null);
   const saving = useRef(false);
   const mode = useRef<SaveMode>("save");
   const revision = useRef(0);
@@ -52,7 +66,7 @@ export default function OfficeEditor({ sessionError }: PageProps) {
   const plain = ext === "txt" || (ext === "md" && !params.has("visual")) || (ext === "csv" && params.has("source"));
   const suffix = desktop || plain ? ext : outputType(ext);
   const conversion = ext !== suffix;
-  const dirty = edited || renamed || downloadOnly;
+  const dirty = edited || renamed || downloadOnly || pendingInput;
   const locked = busy || !ready || !!failed;
   const loaded = useCallback(() => {
     setReady(true);
@@ -67,6 +81,11 @@ export default function OfficeEditor({ sessionError }: PageProps) {
     revision.current++;
     setName(value);
     setRenamed(true);
+  }
+  // The worker only reports a change once the field commits. Until then
+  // protect the draft even if an earlier save finishes in the meantime.
+  function checkInput() {
+    if (!document.activeElement?.matches(draftInput)) setPendingInput(false);
   }
 
   useEffect(() => {
@@ -128,7 +147,7 @@ export default function OfficeEditor({ sessionError }: PageProps) {
     return () => clearTimeout(timer);
   }, [source, failed, ready, fail]);
   useEffect(() => { if (ready && desktop) canvas.current?.focus(); }, [ready, desktop]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!dirty && !busy) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
     window.addEventListener("beforeunload", warn);
@@ -140,6 +159,7 @@ export default function OfficeEditor({ sessionError }: PageProps) {
   async function persist(blob: Blob, suggested?: string) {
     if (!file || !ready || failed || saving.current) throw new Error("Wait for the file to finish opening or saving.");
     const action = mode.current;
+    checkInput();
     const title = `${name.trim()}${action === "copy" ? " (copy)" : ""}.${suffix}`;
     saving.current = true;
     const before = revision.current;
@@ -188,6 +208,10 @@ export default function OfficeEditor({ sessionError }: PageProps) {
     try {
       if (source) {
         if (!commands.current) throw new Error("The document is still opening.");
+        // Ctrl+S doesn't move focus like a click. Commit the typed size or
+        // sheet name before the controller asks the worker for the file.
+        const field = document.activeElement;
+        if (field instanceof HTMLInputElement && field.matches(toolbarInput)) field.blur();
         // This flushes pending cell, text and slide edits before serializing.
         await commands.current.save();
       } else await persist(plain ? new Blob([text]) : await engine.current!.exportFile());
@@ -206,7 +230,7 @@ export default function OfficeEditor({ sessionError }: PageProps) {
     return () => window.removeEventListener("keydown", shortcut, true);
   });
   useEffect(() => {
-    if (!dirty || !auto || locked || error || sessionError || !name.trim() || conversion) return;
+    if (!dirty || pendingInput || !auto || locked || error || sessionError || !name.trim() || conversion) return;
     function whenIdle() {
       const remaining = 3000 - (performance.now() - lastInput.current);
       if (remaining > 0) timer = window.setTimeout(whenIdle, remaining);
@@ -214,7 +238,7 @@ export default function OfficeEditor({ sessionError }: PageProps) {
     }
     let timer = window.setTimeout(whenIdle, 3000);
     return () => window.clearTimeout(timer);
-  }, [dirty, auto, locked, error, sessionError, name, text, conversion, file]);
+  }, [dirty, pendingInput, auto, locked, error, sessionError, name, text, conversion, file]);
 
   const classic = hasOfficeEngine && desktopTypes.includes(ext);
   const classicLink = file?.version ? `${editorUrl(file)}&desktop=1` : `/office/edit?new=${ext}&desktop=1`;
@@ -222,7 +246,7 @@ export default function OfficeEditor({ sessionError }: PageProps) {
   const loading = <div className="engine-loading"><LoaderCircle className="spin" size={23} />{status}</div>;
   return <div className={`office-editor${focused ? " focus-mode" : ""}`}>
     {!focused && <ServiceNavigation current="office" />}
-    <main className="editing-area">
+    <main className="editing-area" onMouseDownCapture={keepCaret}>
       <header className="office-header">
         <a className="icon-button" href="/office" aria-label="All documents" title="Back to Office"><ArrowLeft size={20} /></a>
         <label className="editor-name">
@@ -258,6 +282,18 @@ export default function OfficeEditor({ sessionError }: PageProps) {
           {plain ? ext === "csv" ? "Open as spreadsheet" : "Visual editor" : "Edit source"}</a>}
       </div>}
       <section className="editor-sheet" aria-label="Editor" onInputCapture={() => { lastInput.current = performance.now(); }}
+        onFocus={(event) => {
+          // A toolbar function inserts a formula starter without an input event.
+          const field = event.target;
+          if (field instanceof HTMLTextAreaElement && field.matches(".web-office .de-cell-edit") &&
+              field.value.startsWith("=") && field.value.endsWith("(")) setPendingInput(true);
+        }}
+        onChange={(event) => {
+          // Let the engine consume the keystroke before rerendering its controlled input.
+          if (event.target instanceof Element && event.target.matches(`${draftInput}, .web-office .de-cell-sink`)) setPendingInput(true);
+        }}
+        onBlurCapture={() => { if (pendingInput) requestAnimationFrame(checkInput); }}
+        onKeyUpCapture={pendingInput ? checkInput : undefined}
         onKeyDownCapture={() => { lastInput.current = performance.now(); }}>
         {failed ? <div className="editor-recovery">
           <FileWarning size={32} /><h2>Couldn’t open this file</h2>

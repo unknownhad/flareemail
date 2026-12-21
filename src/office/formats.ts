@@ -39,9 +39,10 @@ export function checkPackage(bytes: ArrayBuffer, ext: string) {
 // so new and uploaded documents use the same open, save and recovery paths.
 const schema = "http://schemas.openxmlformats.org";
 const rel = `${schema}/officeDocument/2006/relationships`;
+const packageRel = `${schema}/package/2006/relationships`;
 function relationships(...pairs: [string, string][]) {
-  return `<Relationships xmlns="${schema}/package/2006/relationships">${pairs.map(([type, target], i) =>
-    `<Relationship Id="rId${i + 1}" Type="${rel}/${type}" Target="${target}"/>`).join("")}</Relationships>`;
+  return `<Relationships xmlns="${packageRel}">${pairs.map(([type, target], i) =>
+    `<Relationship Id="rId${i + 1}" Type="${type === "metadata/core-properties" ? packageRel : rel}/${type}" Target="${target}"/>`).join("")}</Relationships>`;
 }
 const pns = `xmlns:p="${schema}/presentationml/2006/main" xmlns:a="${schema}/drawingml/2006/main" xmlns:r="${rel}"`;
 const group = `<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>`;
@@ -96,8 +97,18 @@ export function blankFile(ext: string) {
     const ns = `${schema}/spreadsheetml/2006/main`;
     part("xl/workbook.xml", "spreadsheetml.sheet.main",
       `<workbook xmlns="${ns}" xmlns:r="${rel}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`);
-    parts["xl/_rels/workbook.xml.rels"] = relationships(["worksheet", "worksheets/sheet1.xml"]);
+    parts["xl/_rels/workbook.xml.rels"] = relationships(["worksheet", "worksheets/sheet1.xml"], ["styles", "styles.xml"]);
     part("xl/worksheets/sheet1.xml", "spreadsheetml.worksheet", `<worksheet xmlns="${ns}"><sheetData/></worksheet>`);
+    // Formatting commands reference style 0. Supply the named Normal style
+    // so independent readers don't have to substitute their own default.
+    const xf = `numFmtId="0" fontId="0" fillId="0" borderId="0"`;
+    part("xl/styles.xml", "spreadsheetml.styles", `<styleSheet xmlns="${ns}">
+      <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
+      <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+      <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+      <cellStyleXfs count="1"><xf ${xf}/></cellStyleXfs><cellXfs count="1"><xf ${xf} xfId="0"/></cellXfs>
+      <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+    </styleSheet>`);
   } else if (ext === "pptx") {
     part("ppt/presentation.xml", "presentationml.presentation.main",
       `<p:presentation ${pns}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>
@@ -117,9 +128,13 @@ export function blankFile(ext: string) {
     parts["ppt/slideMasters/_rels/slideMaster1.xml.rels"] = relationships(layout, ["theme", "../theme/theme1.xml"]);
     parts["ppt/slideLayouts/_rels/slideLayout1.xml.rels"] = relationships(["slideMaster", "../slideMasters/slideMaster1.xml"]);
   } else throw new Error("Choose a supported document format.");
-  parts["_rels/.rels"] = relationships(["officeDocument", Object.keys(types)[0]]);
+  // File → Document details reads this part even for a brand-new file.
+  // Keep it empty so templates contain no identifying author metadata.
+  parts["docProps/core.xml"] = `<cp:coreProperties xmlns:cp="${schema}/package/2006/metadata/core-properties"/>`;
+  parts["_rels/.rels"] = relationships(["officeDocument", Object.keys(types)[0]], ["metadata/core-properties", "docProps/core.xml"]);
   parts["[Content_Types].xml"] = `<Types xmlns="${schema}/package/2006/content-types">
     <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+    <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
     <Default Extension="xml" ContentType="application/xml"/>${Object.entries(types).map(([name, type]) =>
       `<Override PartName="/${name}" ContentType="application/vnd.openxmlformats-officedocument.${type}+xml"/>`).join("")}</Types>`;
   return new Uint8Array(zipSync(Object.fromEntries(Object.entries(parts).map(([path, xml]) => [path, strToU8(xml)]))));

@@ -34,8 +34,31 @@
 .editor-recovery > div { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
 .note-count { padding: 8px 22px; border-top: 1px solid var(--border); }
 .editor-sheet .web-office { border: 0; border-radius: 0; }
-.web-office .de-title, .web-office .de-bar > .de-mode:has(+ .de-progress) { display: none; }
+/* Only the viewer's duplicate save command uses aria-disabled. In viewing
+   mode its position is taken by Edit, which must remain reachable. */
+.web-office .de-title, .web-office .de-bar > .de-mode[aria-disabled] { display: none; }
 .web-office .de-bar .de-status + .de-status { margin-right: auto; }
+.web-office .de-dialog-back { padding: min(8dvh, 48px) 8px 8px; overflow-y: auto; }
+.web-office .de-dialog { max-width: 100%; }
+.web-office .de-find { right: 8px; max-width: calc(100% - 16px); }
+.web-office .de-find-row input { min-width: 0; }
+.web-office .de-find-row button { flex: none; }
+.web-office .de-find-opts { flex-wrap: wrap; }
+.web-office .de-symbols { grid-template-columns: repeat(auto-fit, 26px); width: min(334px, calc(100vw - 36px)); }
+.web-office .exit-presentation {
+  position: absolute; right: 12px; top: 12px; padding: 10px 14px; cursor: pointer; border: 0;
+  border-radius: 8px; background: rgb(0 0 0 / 70%); color: white;
+}
+@media (hover: hover) and (pointer: fine) {
+  .web-office .exit-presentation:not(:hover, :focus-visible) { opacity: .6; }
+}
+@media (max-width: 640px) {
+  .web-office .de-dialog { padding: 14px; }
+  .web-office .de-ps-grid { gap: 8px; }
+  .web-office .de-ps-field input { min-width: 0; width: 52px; }
+  .web-office .de-ps-field > span { min-width: 0; }
+  .web-office .de-hfd select { max-width: 100%; }
+}
 @media (max-width: 900px) {
   .office-header { gap: 6px; padding: 8px; }
   .edit-actions { gap: 3px; }
@@ -44,7 +67,8 @@
 @media (max-width: 700px) {
   .office-editor .app-switcher { display: none; }
   .web-office .de-zoom :is(button,span) { min-width: 36px; min-height: 36px; align-content: center; }
-  .office-editor.focus-mode :is(.editor-name, .autosave, .format-note, .note-count, .web-office .de-bar) { display: none; }
+  .office-editor.focus-mode :is(.editor-name, .autosave, .format-note, .note-count) { display: none; }
+  .office-editor.focus-mode .web-office .de-bar:has(> .de-mode-on:not([aria-pressed])) { display: none; }
   .office-editor.focus-mode .office-header { display: flex; flex-wrap: nowrap; padding-block: 3px; }
   .office-editor.focus-mode .office-header .edit-status { order: 0; }
   .office-editor.focus-mode .edit-actions { flex: none; }
