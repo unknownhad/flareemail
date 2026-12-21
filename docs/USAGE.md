@@ -15,8 +15,14 @@ Flaremail is a single-user beta for domains you own.
   System follows your device appearance. The preference synchronizes across
   tabs and is saved locally without storing mail, addresses or authentication
   tokens. If browser storage is blocked, the control still works for that tab.
-- Opening a message marks it read in the mailbox. Use **Mark as unread** when
-  you want to return it to the inbox's unread count.
+- The sidebar badge shows the unread Inbox count, including zero. The Inbox
+  heading shows unread and total messages for the chosen domain and address,
+  across all pages. A dash means the count is loading or unavailable.
+- Unread messages have a colored edge, a dot and bold text. Opening a message
+  marks it read. Use **Mark as unread** to reverse that. **Unread** and
+  **Attachments** can be combined in folders or search results. The counts
+  still cover the whole scoped Inbox. Opening mail in **Unread** removes the
+  row from that list and leaves the message open for reading.
 - Double-click a message or use **Expand message** for a full-width reading
   panel. **Return to split view** or Escape restores the split view. Formatted
   HTML is shown when available; **Plain text** switches to the text version.
@@ -27,10 +33,19 @@ Flaremail is a single-user beta for domains you own.
   If the message is already checked, the menu acts on the checked selection;
   right-clicking an unchecked message targets only that message.
 - Check individual messages or **Select all messages on this page** for bulk
-  read/unread, Spam or Trash actions (up to 50 messages). Selection is cleared
+  read/unread, Archive, Spam or Trash actions (up to 50 messages). Selection is cleared
   when changing folders, filters or pages. It never means the entire mailbox.
   **Move to trash** is reversible and does not delete original mail or
   attachments; use the Trash folder and **Restore message** to recover it.
+  Open an archived or spam message to move it back to Inbox or Sent.
+- **Reply all** uses visible To and Cc recipients, removes your configured
+  aliases and duplicate addresses, and leaves out blind copies. Check the
+  recipients before sending. **Forward** starts with empty recipient fields.
+  Replies and forwards quote up to 40,000 characters of the plain-text body.
+  HTML-only messages may have no text to quote. Download and attach any files
+  you want to forward yourself.
+- **Save draft** keeps the recipients and text in D1. Use **Discard draft**
+  in the compose window and confirm to permanently remove an unwanted draft.
 - Add sender or subject rules from **Spam rules**. A rule can move matching
   mail to Spam or reject it before storage. Source-IP rules only apply when a
   trusted runtime adapter supplies the IP; an email's `Received` header is not
@@ -38,6 +53,27 @@ Flaremail is a single-user beta for domains you own.
 - Keep sending disabled unless Cloudflare has approved the intended
   transactional use. Test sending to an independent mailbox before enabling
   more aliases.
+
+## Flare Calendar
+
+Open **Flare Calendar** from the sidebar. Select a date to see its schedule,
+then choose **New event** or the plus next to the date. Use **Agenda** to
+list that month's events. Select an event in the schedule or agenda to edit
+it or confirm permanent deletion. If another tab has changed the event, copy
+your changes before closing the editor and refreshing the calendar.
+
+Timed events use the device's time zone. On another device they display in
+that device's local time. **All day** keeps the same calendar dates everywhere
+and includes the end date you choose. Events can span more than one day.
+
+**Add to calendar** below an email copies the subject into an editable event
+title. Choose the dates and times and save. The mail body, attachments and
+recipient list are left out. No invitations or replies are sent.
+
+This is a single owner-only calendar for all your addresses. Events are stored
+in the same Cloudflare D1 database as the mailbox index and are included in
+its backups. There is no external sync, recurrence, invitation processing or
+reminder delivery.
 
 ## Privacy and message safety
 

@@ -90,6 +90,8 @@ async function listMessages(url: URL, env: Env) {
   const scope = mailboxFilter(url, env);
   where.push(...scope.where);
   params.push(...scope.params);
+  if (url.searchParams.get("unread") === "1") where.push("unread=1");
+  if (url.searchParams.get("attachments") === "1") where.push("attachment_count>0");
 
   const query = searchQuery(url.searchParams.get("q") || "");
   if (query) {

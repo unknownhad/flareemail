@@ -98,9 +98,9 @@ describe("spam rule boundaries", () => {
 });
 
 describe("platform service catalog", () => {
-  it("keeps planned services provider-neutral and leaves only mail active", () => {
-    expect(availableServices().map((service) => service.id)).toEqual(["mail"]);
-    expect(getService("calendar")).toMatchObject({ status: "planned", providers: ["cloudflare", "google"] });
+  it("activates mail and calendar on Cloudflare only", () => {
+    expect(availableServices().map((service) => service.id)).toEqual(["mail", "calendar"]);
+    expect(getService("calendar")).toMatchObject({ status: "active", providers: ["cloudflare"] });
     expect(SERVICE_CATALOG.map((service) => service.id)).toEqual(["mail", "calendar", "calls", "drive", "tasks"]);
     expect(getService("calendar")?.label).toBe("Flare Calendar");
     expect(getService("calls")?.label).toBe("Flare Calls");

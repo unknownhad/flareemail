@@ -5,6 +5,7 @@ import { initializeTheme, ThemeProvider } from "./theme";
 import "./styles.css";
 import "./mail-layout.css";
 import "./themes.css";
+import "./calendar/calendar.css";
 
 initializeTheme();
 createRoot(document.getElementById("root")!).render(<React.StrictMode><ThemeProvider><App /></ThemeProvider></React.StrictMode>);
