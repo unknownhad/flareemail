@@ -87,9 +87,9 @@ private repos need a supported paid plan.
 - [ ] Obtain explicit owner approval for changing visibility and publishing a
   tag/release. Re-run `repo:check` after every safeguard change.
 
-The app is a single-user beta. Calendar, calls, Google adapters and shared
-hosting are not implemented. Test installation, login, delivery and D1/R2
-restoration separately from the mocked CI tests.
+The app is a single-user beta. Calls, Google adapters and shared hosting are
+not implemented. Test installation, login, delivery, calendar persistence and
+D1/R2 restoration separately from the mocked CI tests.
 
 ## Temporary development dependency override
 

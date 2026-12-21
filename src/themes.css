@@ -5,9 +5,15 @@
   --surface-soft: #f1f5ef;
   --surface-raised: #eaf3e9;
   --text: #253f36;
-  --muted: #647c6d;
+  --muted: #51675e;
   --border: #dfe8dc;
   --accent: #116d65;
+  --accent-text: #ffffff;
+  --unread-bg: #e1f4ef;
+  --unread-hover: #d1eee6;
+  --unread-text: #103a35;
+  --unread-mark: #00685f;
+  --danger: #a33729;
 }
 
 .search-box { flex: 1; min-width: 0; width: auto; }
@@ -39,9 +45,15 @@
   --surface-soft: #20352b;
   --surface-raised: #2b4839;
   --text: #e0ede5;
-  --muted: #a5bdae;
+  --muted: #b9cfc3;
   --border: #3a5043;
   --accent: #92d5b5;
+  --accent-text: #0e3029;
+  --unread-bg: #16413e;
+  --unread-hover: #20514c;
+  --unread-text: #f2fffb;
+  --unread-mark: #6ee8d3;
+  --danger: #ffb2a8;
   background: var(--canvas);
   color: var(--text);
 }
@@ -68,9 +80,6 @@
   background: var(--surface-raised);
   color: var(--text);
 }
-:root[data-theme="dark"] .message-row.unread:not(.selected):not(.checked) { background: #1d3026; }
-:root[data-theme="dark"] .message-row.unread .message-sender { color: var(--text); }
-:root[data-theme="dark"] .message-row.unread .message-preview strong { color: #f1fff3; }
 :root[data-theme="dark"] .mailbox-filter { background: var(--surface); }
 :root[data-theme="dark"] :is(.sidebar, .topbar, .account, .mailbox-filter, .mail-layout, .reader, .list-toolbar, .reader-toolbar, .list-footer, .message-row, .body-options, .attachments, .attachment, .secondary-button, .compose-titlebar, .compose-line, .compose-footer, .spam-rule-form, .spam-rule-form input, .spam-rule-form select, .spam-rule, .dialog-footer, .message-safety, .toast, .gate-card, .search-box, .private-badge, .setup-banner, .file-chip, .bulk-toolbar, .message-context-menu) { border-color: var(--border); }
 :root[data-theme="dark"] .avatar { background: #324837; color: #d2e8d2; }
@@ -82,6 +91,43 @@
 :root[data-theme="dark"] .message-context-menu button { background: transparent; color: var(--text); }
 :root[data-theme="dark"] .message-context-menu button:is(:hover, :focus) { background: var(--surface-raised); }
 :root[data-theme="dark"] .email-frame { background: var(--surface); }
+
+/* Use the same text contrast for controls, metadata and previews in both themes. */
+:root :is(.brand small, .section-label, .nav-item:not(.active), .nav-count, .account small,
+  .workspace-heading p, .mailbox-filter, .mailbox-filter select, .list-caption, .message-row time,
+  .message-sender, .message-snippet, .reader-label, .message-address-label, .sender-detail span:not(.avatar),
+  .body-options, .list-footer, .workspace-footer, .setup-banner, .private-badge, .empty-state p,
+  .compose-line label, .search-box, .search-box kbd, .attachment small, .message-safety) { color: var(--muted); }
+:root :is(.message-preview strong, .sender-detail strong, .attachment strong, .plain-message) { color: var(--text); }
+:root .message-preview > span:last-child:not(.message-sender) { color: var(--muted); }
+:root :is(.search-box input,.compose-line input,.compose-text)::placeholder { color: var(--muted); }
+:root :is(.quiet-button, .secondary-button, .icon-button, .toast) { color: var(--accent); }
+:root .compose-notice { color: #735412; }
+:root .message-meta .icon-button { color: var(--muted); }
+:root .message-meta .is-starred { color: #986300; }
+:root .nav-item.active .nav-count, :root .sidebar .nav-item .inbox-count.has-unread,
+.filter-toggle[aria-pressed="true"] {
+  color: var(--accent-text);
+  background: var(--accent);
+}
+:root .sidebar .nav-item .inbox-count:not(.has-unread) { background: var(--surface); color: var(--muted); }
+:root .inbox-stats strong { color: var(--unread-mark); }
+.filter-toggle { color: var(--muted); background: var(--surface-soft); }
+.filter-toggle:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+:root .mail-message-row.unread:not(.selected):not(.checked) { background: var(--unread-bg); }
+:root .mail-message-row.unread:not(.selected):not(.checked):hover { background: var(--unread-hover); }
+:root .mail-message-row.unread :is(.message-sender, .message-preview strong, time) {
+  font-weight: 700;
+  color: var(--unread-text);
+}
+.mail-message-row.unread { box-shadow: inset 4px 0 var(--unread-mark); }
+.unread-label { color: var(--unread-mark); }
+.unread-dot { background: currentColor; }
+.mail-message-row.selected::before { background: var(--accent); }
+.mail-message-row.selected { outline: 1px solid var(--accent); outline-offset: -1px; }
+.message-select:focus-visible { outline-offset: 0; }
+:root .message-row .avatar { color: #40534b; }
+:root[data-theme="dark"] .message-row .avatar { color: var(--text); }
 
 @media (max-width: 700px) {
   .topbar .private-badge { display: none; }

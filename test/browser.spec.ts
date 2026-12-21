@@ -1,12 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
-import type { FullMessage } from "../src/types";
+import type { Draft, FullMessage } from "../src/types";
+import type { CalendarEvent } from "../shared/calendar";
 import { PNG_BASE64, PNG_DATA_URL } from "./image-fixture";
 
 async function fixtures(page: Page, sendingEnabled = true, html = '<p>Safe content</p><script>parent.alert(1)</script><img src="https://tracker.example/pixel"><a href="https://tracker.example/link">External link</a><form action="https://tracker.example/post"><input name="secret"></form>') {
   const errors: string[] = [];
   const network: string[] = [];
   const sends: string[] = [];
-  const saved: unknown[] = [];
+  const saved: Draft[] = [];
+  const events = new Map<string, CalendarEvent>();
   const bulkActions: { ids: string[]; changes: Record<string, unknown> }[] = [];
   const spamRules: { id: string; field: string; operator: string; pattern: string; action: string; enabled: boolean; createdAt: number }[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -38,6 +40,24 @@ async function fixtures(page: Page, sendingEnabled = true, html = '<p>Safe conte
     let data: unknown = { ok: true };
     if (url.pathname === "/api/session") {
       data = session;
+    } else if (url.pathname === "/api/calendar/events") {
+      data = { events: [...events.values()].filter((event) => {
+        const start = url.searchParams.get(event.allDay ? "from" : "start")!;
+        const end = url.searchParams.get(event.allDay ? "to" : "end")!;
+        return event.start < end && event.end > start;
+      }), hasMore: false };
+    } else if (url.pathname.startsWith("/api/calendar/events/")) {
+      const id = url.pathname.split("/").pop()!;
+      const input = request.postDataJSON();
+      if (input.version !== (events.get(id)?.version ?? 0)) {
+        return route.fulfill({ status: 409, json: { error: "This event changed or was deleted." } });
+      }
+      if (request.method() === "DELETE") events.delete(id);
+      if (request.method() === "PUT") {
+        const event = { ...input, id, version: input.version + 1 };
+        events.set(id, event);
+        data = { event };
+      }
     } else if (url.pathname === "/api/stats") {
       data = {
         folders: ["inbox", "sent", "archive", "spam", "trash"].map((folder) => ({
@@ -64,7 +84,8 @@ async function fixtures(page: Page, sendingEnabled = true, html = '<p>Safe conte
       const folder = url.searchParams.get("folder");
       data = {
         messages: url.searchParams.get("q") === "nothingfound" ? [] : messages.filter((message) =>
-          inScope(message.mailbox) && (folder === "all" ? !["spam", "trash"].includes(message.folder) :
+          inScope(message.mailbox) && (!url.searchParams.has("unread") || !!message.unread) &&
+          (!url.searchParams.has("attachments") || message.attachment_count > 0) && (folder === "all" ? !["spam", "trash"].includes(message.folder) :
             folder === "starred" ? !!message.starred && !["spam", "trash"].includes(message.folder) : message.folder === folder)),
         hasMore: false,
       };
@@ -91,16 +112,19 @@ async function fixtures(page: Page, sendingEnabled = true, html = '<p>Safe conte
         data = { ...full, ...message };
       }
     } else if (url.pathname === "/api/drafts") {
-      data = { drafts: saved.filter((value) => inScope((value as { from: string }).from)) };
+      data = { drafts: saved.filter((value) => inScope(value.from)) };
     } else if (url.pathname.startsWith("/api/drafts/") && request.method() === "PUT") {
-      saved.push(request.postDataJSON());
+      saved.push({ ...request.postDataJSON(), updatedAt: Date.now() });
+    } else if (url.pathname.startsWith("/api/drafts/") && request.method() === "DELETE") {
+      const index = saved.findIndex(({ id }) => url.pathname.endsWith(`/${id}`));
+      if (index !== -1) saved.splice(index, 1);
     } else if (url.pathname === "/api/send") {
       sends.push(request.headers()["idempotency-key"]);
       data = { id: "mock-outbound", status: "queued" };
     }
     await route.fulfill({ status: url.pathname === "/api/send" ? 202 : 200, contentType: "application/json", body: JSON.stringify(data) });
   });
-  return { errors, network, sends, saved, spamRules, messages, item, full, session, bulkActions };
+  return { errors, network, sends, saved, spamRules, messages, item, full, session, bulkActions, events };
 }
 
 for (const width of [320, 390, 1100, 1440]) {
@@ -221,12 +245,138 @@ test("a failed domain switch never leaves another domain's rows available for bu
 test("planned services use Flare names without enabling integrations", async ({ page }) => {
   await fixtures(page);
   await page.goto("/");
-  const services = page.getByRole("region", { name: "Services", exact: true });
-  for (const name of ["Flare Calendar", "Flare Calls", "Flare Drive"]) {
+  const services = page.getByRole("region", { name: "Upcoming services", exact: true });
+  for (const name of ["Flare Calls", "Flare Drive", "Tasks"]) {
     await expect(services.locator('[aria-disabled="true"]').filter({ hasText: name })).toBeVisible();
     await expect(services.getByRole("link", { name, exact: true })).toHaveCount(0);
   }
   await expect(services.getByText("Google Drive", { exact: true })).toHaveCount(0);
+});
+
+test.describe("Flare Calendar", () => {
+  test.use({ timezoneId: "America/New_York", locale: "en-US" });
+
+  test("month, day and agenda support timed events, reloads, editing and confirmed deletion", async ({ page }) => {
+    await page.clock.setFixedTime(new Date("2026-03-06T14:15:00Z"));
+    const state = await fixtures(page);
+    await page.goto("/");
+    await page.getByRole("link", { name: "Flare Calendar" }).click();
+    await expect(page).toHaveURL(/\/calendar$/);
+    await expect(page.getByRole("heading", { name: "March 2026" })).toBeVisible();
+    await page.getByRole("button", { name: /Sunday, March 8, 2026/ }).click();
+    await page.getByRole("button", { name: "Add event on selected day" }).click();
+    const editor = page.getByRole("dialog");
+    await expect(editor.getByLabel("Start date")).toHaveValue("2026-03-08");
+    await editor.getByLabel("Title").fill("Team check-in");
+    await editor.getByLabel("Start time").fill("02:30");
+    await editor.getByLabel("End time").fill("04:00");
+    await editor.getByRole("button", { name: "Save event" }).click();
+    await expect(editor.getByRole("alert")).toContainText("does not exist");
+    expect(state.events.size).toBe(0);
+    await editor.getByLabel("Start time").fill("01:30");
+    await editor.getByLabel("End time").fill("03:30");
+    await editor.getByLabel("Location").fill("Main office");
+    await editor.getByLabel("Notes").fill('<img src="https://tracker.example/test">');
+    await editor.getByRole("button", { name: "Save event" }).click();
+    const item = page.locator(".day-schedule .event-item");
+    await expect(item).toContainText("Team check-in");
+    await expect(item).toContainText("Main office");
+    await expect(item.locator("img")).toHaveCount(0);
+    expect([...state.events.values()][0]).toMatchObject({ version: 1, start: "2026-03-08T06:30:00.000Z", end: "2026-03-08T07:30:00.000Z" });
+    await page.reload();
+    await expect(item).toContainText("Team check-in");
+    await item.click();
+    await editor.getByLabel("Title").fill("Planning");
+    await editor.getByRole("button", { name: "Save event" }).click();
+    await expect(item).toContainText("Planning");
+    expect(state.events.size).toBe(1);
+    await page.getByRole("button", { name: "Agenda" }).click();
+    await page.locator(".month-agenda .event-item").click();
+    await editor.getByRole("button", { name: "Delete", exact: true }).click();
+    await editor.getByRole("button", { name: "Keep event" }).click();
+    expect(state.events.size).toBe(1);
+    await editor.getByRole("button", { name: "Delete", exact: true }).click();
+    await editor.getByRole("button", { name: "Delete event" }).click();
+    await expect(page.getByText("No events this month.")).toBeVisible();
+    expect(state.events.size).toBe(0);
+    await page.getByRole("link", { name: "Mail", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
+    expect(state.network.some((url) => url.includes("tracker.example"))).toBe(false);
+    expect(state.errors).toEqual([]);
+  });
+
+  test("create from mail copies only the subject and keeps all-day events on their dates across months", async ({ page }) => {
+    const state = await fixtures(page, false);
+    await page.goto("/");
+    await page.locator(".message-select").click();
+    await page.getByRole("button", { name: "Add to calendar" }).click();
+    const editor = page.getByRole("dialog");
+    await expect(editor.getByLabel("Title")).toHaveValue(state.item.subject);
+    await expect(editor.getByLabel("Notes")).toHaveValue("");
+    await editor.getByLabel("All day").check();
+    await editor.getByLabel("Start date").fill("2028-02-29");
+    await editor.getByLabel("End date").fill("2028-03-02");
+    await editor.getByRole("button", { name: "Save event" }).click();
+    await page.getByRole("link", { name: "View calendar" }).click();
+    await expect(page.locator(".day-schedule .event-item")).toContainText(state.item.subject);
+    expect([...state.events.values()][0]).toMatchObject({ allDay: true, start: "2028-02-29", end: "2028-03-03" });
+    await page.getByRole("button", { name: "Next month" }).click();
+    await page.getByRole("button", { name: /March 2, 2028, 1 event/ }).click();
+    await expect(page.locator(".day-schedule .event-item")).toContainText("All day");
+    await page.getByRole("button", { name: /March 3, 2028, 0 events/ }).click();
+    await expect(page.getByText("No events on this day.")).toBeVisible();
+    await page.getByRole("button", { name: "Agenda" }).click();
+    await expect(page.locator(".month-agenda .event-item")).toHaveCount(1);
+    await page.getByRole("button", { name: "Previous month" }).click();
+    await expect(page.locator(".month-agenda .event-item")).toHaveCount(1);
+    expect(state.sends).toHaveLength(0);
+    expect(state.errors).toEqual([]);
+  });
+
+  test("failed calendar loads are retriable; stale edits preserve the user's input", async ({ page }) => {
+    const state = await fixtures(page);
+    await page.route("**/api/calendar/events?**", (route) => route.fulfill({ status: 503, json: { error: "Calendar unavailable." } }));
+    await page.goto("/calendar#2027-04-13");
+    await expect(page.getByRole("alert")).toContainText("Calendar unavailable.");
+    await expect(page.getByText("No events on this day.")).toHaveCount(0);
+    await page.unroute("**/api/calendar/events?**");
+    await page.getByRole("button", { name: "Try again" }).click();
+    await page.getByRole("button", { name: "Add event", exact: true }).click();
+    const editor = page.getByRole("dialog");
+    await editor.getByLabel("Title").fill("Lunch");
+    await editor.getByRole("button", { name: "Save event" }).click();
+    await page.locator(".day-schedule .event-item").click();
+    const event = [...state.events.values()][0];
+    event.version++;
+    await editor.getByLabel("Title").fill("Edited here");
+    await editor.getByRole("button", { name: "Save event" }).click();
+    await expect(editor.getByRole("alert")).toContainText("This event changed");
+    await expect(editor.getByLabel("Title")).toHaveValue("Edited here");
+    expect(event.title).toBe("Lunch");
+    expect(state.network.some((url) => url.includes("/api/messages"))).toBe(false);
+  });
+
+  test("mobile dark calendar and form fit a narrow viewport", async ({ page }) => {
+    const state = await fixtures(page);
+    await page.setViewportSize({ width: 320, height: 720 });
+    await page.goto("/calendar#2026-09-21");
+    await page.getByLabel("Color theme").selectOption("dark");
+    await expect(page.getByText("No events on this day.")).toBeVisible();
+    const overflow = () => page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
+    expect(await overflow()).toBe(false);
+    await page.locator(".calendar-add").click();
+    const editor = page.getByRole("dialog");
+    await expect(editor).toHaveCSS("background-color", "rgb(25, 41, 35)");
+    expect(await editor.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(false);
+    await editor.getByLabel("Title").fill("Meeting".repeat(23));
+    await editor.getByRole("button", { name: "Save event" }).click();
+    await expect(page.locator(".day-schedule .event-item")).toBeVisible();
+    expect(await overflow()).toBe(false);
+    await page.getByRole("button", { name: "Open navigation" }).click();
+    await page.getByRole("link", { name: "Mail", exact: true }).click();
+    await expect(page.locator(".inbox-stats")).toHaveText("1 unread · 1 total");
+    expect(state.errors).toEqual([]);
+  });
 });
 
 test("attached CID images render inside the sandbox without external requests", async ({ page }) => {
@@ -500,18 +650,103 @@ test("opening an unread message marks it read in the mailbox and list", async ({
   const row = page.locator(".message-row").first();
   const inboxNav = page.locator('nav[aria-label="Mailbox folders"] button').filter({ hasText: "Inbox" });
   await expect(row).toHaveClass(/unread/);
+  await expect(page.locator(".inbox-stats")).toHaveText("1 unread · 1 total");
   await expect(inboxNav.locator(".nav-count")).toHaveText("1");
   await page.getByRole("button", { name: "Open Browser test: your private inbox" }).click();
   await expect(page.getByRole("heading", { name: "Browser test: your private inbox" })).toBeVisible();
   await expect.poll(() => state.item.unread).toBe(0);
   await expect(row).not.toHaveClass(/unread/);
   await expect(row.locator(".unread-dot")).toHaveCount(0);
-  await expect(inboxNav.locator(".nav-count")).toHaveCount(0);
+  await expect(inboxNav.locator(".nav-count")).toHaveText("0");
+  await expect(page.locator(".inbox-stats")).toHaveText("0 unread · 1 total");
   await page.getByRole("button", { name: "Mark as unread", exact: true }).click();
   await expect(row).toHaveClass(/unread/);
+  await expect(inboxNav.locator(".nav-count")).toHaveText("1");
   await expect(page.getByRole("article", { name: "Selected message" })).toHaveCount(0);
   await page.reload();
   await expect(row).toHaveClass(/unread/);
+});
+
+test("empty inbox has a zero badge and unavailable counts do not imply zero mail", async ({ page }) => {
+  const state = await fixtures(page);
+  state.messages.length = 0;
+  await page.goto("/");
+  await expect(page.locator(".inbox-count")).toHaveText("0");
+  await expect(page.locator(".inbox-stats")).toHaveText("0 unread · 0 total");
+  await page.route("**/api/stats**", (route) => route.fulfill({ status: 503, json: { error: "Unavailable" } }));
+  await page.getByRole("button", { name: "Refresh mailbox" }).click();
+  await expect(page.locator(".inbox-stats")).toHaveText("Counts unavailable");
+  await expect(page.locator(".inbox-count")).toHaveText("–");
+});
+
+test("message filters combine, leave counts intact and keep a just-opened message readable", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  state.messages.push({ ...state.item, id: "read-test-message", subject: "Earlier", unread: 0 });
+  state.messages.push({ ...state.item, id: "plain-test-message", subject: "Brief", attachment_count: 0 });
+  await page.goto("/");
+  await expect(page.locator(".inbox-stats")).toHaveText("2 unread · 3 total");
+  for (const theme of ["dark", "light"]) {
+    await page.getByLabel("Color theme").selectOption(theme);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    const rows = page.locator(".mail-message-row");
+    await expect(rows).toHaveCount(3);
+    const styles = await rows.evaluateAll((rows) => {
+      const luminance = (color: string) => {
+        const [r, g, b] = color.match(/\d+/g)!.map((channel) => {
+          const value = Number(channel) / 255;
+          return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      return rows.map((row) => {
+        const bg = getComputedStyle(row).backgroundColor;
+        const background = luminance(bg === "rgba(0, 0, 0, 0)" ? getComputedStyle(row.closest(".mail-layout")!).backgroundColor : bg);
+        const contrast = [...row.querySelectorAll(".sender-name, .message-snippet, .unread-label, strong, time")].map((el) => {
+          const text = luminance(getComputedStyle(el).color);
+          return (Math.max(background, text) + 0.05) / (Math.min(background, text) + 0.05);
+        });
+        return { bg, weight: Number(getComputedStyle(row.querySelector("strong")!).fontWeight), contrast: Math.min(...contrast) };
+      });
+    });
+    expect(styles[0].weight).toBeGreaterThan(styles[1].weight);
+    expect(styles[0].bg).not.toBe(styles[1].bg);
+    for (const row of styles) expect(row.contrast).toBeGreaterThanOrEqual(4.5);
+  }
+  await page.getByRole("button", { name: "Unread", exact: true }).click();
+  await expect(page.locator(".mail-message-row")).toHaveCount(2);
+  await page.getByRole("button", { name: "Attachments", exact: true }).click();
+  await expect(page.locator(".mail-message-row")).toHaveCount(1);
+  await expect(page.locator(".inbox-count")).toHaveText("2");
+  await page.locator(".message-select").click();
+  await expect(page.getByRole("heading", { name: "No matching messages" })).toBeVisible();
+  await expect(page.getByRole("article")).toBeVisible();
+  await expect(page.locator(".inbox-stats")).toHaveText("1 unread · 3 total");
+  await page.getByRole("button", { name: "Clear message filters" }).click();
+  await expect(page.locator(".mail-message-row")).toHaveCount(3);
+  expect(state.errors).toEqual([]);
+});
+
+test("reply all removes own aliases and duplicate addresses; forward omits blind copies and attachments", async ({ page }) => {
+  const state = await fixtures(page);
+  state.item.to.push("jordan@example.net");
+  state.full.cc = ["support@example.com", "Jordan@example.net", "sam@example.org"];
+  Object.assign(state.item, { cc: state.full.cc });
+  state.full.bcc = ["blind@example.net"];
+  await page.goto("/");
+  await page.locator(".message-select").click();
+  await page.getByRole("button", { name: "Reply all" }).click();
+  await expect(page.locator("#to")).toHaveValue("alex@example.net");
+  await expect(page.locator("#cc")).toHaveValue("jordan@example.net, sam@example.org");
+  await expect(page.locator("#bcc")).toHaveValue("");
+  await page.getByRole("button", { name: "Save draft and close" }).click();
+  await page.getByRole("button", { name: "Forward", exact: true }).click();
+  await expect(page.locator("#to")).toHaveValue("");
+  await expect(page.locator("#subject")).toHaveValue(`Fwd: ${state.item.subject}`);
+  await expect(page.locator(".compose-text")).toHaveValue(/Hello from a local test fixture/);
+  await expect(page.locator(".compose-text")).not.toHaveValue(/blind@example.net/);
+  await expect(page.locator(".compose-notice")).toContainText("Original attachments are omitted");
+  expect(state.sends).toHaveLength(0);
 });
 
 test("right-click actions mark spam without opening the message", async ({ page }) => {
@@ -611,10 +846,30 @@ test("changing folders clears bulk selection", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("checkbox", { name: "Select all messages on this page" }).check();
   await expect(page.getByRole("toolbar")).toContainText("1 selected");
-  await page.getByRole("button", { name: /^Archive$/ }).click();
+  await page.getByRole("navigation", { name: "Mailbox folders" }).getByRole("button", { name: /^Archive$/ }).click();
   await expect(page.getByRole("toolbar")).toHaveCount(0);
   await page.getByRole("button", { name: /^Inbox/ }).click();
   await expect(page.getByRole("checkbox", { name: "Select Browser test: your private inbox", exact: true })).not.toBeChecked();
+});
+
+test("bulk archiving updates counts and a restored message stays read without extra open requests", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.goto("/");
+  await page.getByRole("checkbox", { name: "Select all messages on this page" }).check();
+  await page.getByRole("button", { name: "Archive selected messages" }).click();
+  await expect(page.locator(".inbox-stats")).toHaveText("0 unread · 0 total");
+  const folders = page.getByRole("navigation", { name: "Mailbox folders" });
+  await folders.getByRole("button", { name: "Archive 1" }).click();
+  await page.locator(".message-select").click();
+  await expect(page.getByRole("article")).toBeVisible();
+  const refreshed = page.waitForResponse((response) => response.url().includes("/api/messages?folder=archive"));
+  await page.getByRole("button", { name: "Refresh mailbox" }).click();
+  await refreshed;
+  await page.getByRole("button", { name: "Move to Inbox" }).click();
+  await expect(page.getByRole("article")).toHaveCount(0);
+  await folders.getByRole("button", { name: /^Inbox/ }).click();
+  await expect(page.locator(".inbox-stats")).toHaveText("0 unread · 1 total");
+  expect(state.network.filter((url) => url.endsWith("/open"))).toHaveLength(1);
 });
 
 test("desktop reading, HTML isolation, reply, sending and server-side draft", async ({ page }) => {
@@ -792,6 +1047,26 @@ test("empty drafts and compose use descriptive labels", async ({ page }) => {
   await page.getByRole("button", { name: /^Compose/ }).click();
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveAttribute("placeholder", "Write your message…");
   expect(state.errors).toEqual([]);
+});
+
+test("discarding a saved draft requires confirmation and updates the draft count", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: /^Compose/ }).click();
+  await page.getByLabel("Subject", { exact: true }).fill("Temporary notes");
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await page.getByRole("button", { name: "Drafts 1" }).click();
+  await page.locator(".message-row").click();
+  const discard = page.getByRole("button", { name: "Discard draft" });
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await discard.click();
+  await expect(discard).toBeVisible();
+  expect(state.saved).toHaveLength(1);
+  page.once("dialog", (dialog) => dialog.accept());
+  await discard.click();
+  await expect(page.getByRole("heading", { name: "No drafts" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Drafts", exact: true })).toBeVisible();
+  expect(state.saved).toHaveLength(0);
 });
 
 test("spam rules are manageable without leaving the private mailbox", async ({ page }) => {

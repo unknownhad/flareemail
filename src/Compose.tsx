@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { FileText, LoaderCircle, Paperclip, Send, X } from "lucide-react";
+import { FileText, LoaderCircle, Paperclip, Send, Trash2, X } from "lucide-react";
 import { api, jsonRequest } from "./api";
 import { splitRecipients } from "./mailbox";
 import type { Draft, Session } from "./types";
 
-export default function Compose({ initial, session, defaultFrom, onClose, onSent }: {
+export default function Compose({ initial, notice, session, defaultFrom, onClose, onSent }: {
   initial?: Draft;
+  notice?: string;
   session: Session;
   defaultFrom?: string;
   onClose(): void;
@@ -67,6 +68,17 @@ export default function Compose({ initial, session, defaultFrom, onClose, onSent
     } catch (err) { setError((err as Error).message); }
     finally { setBusy(""); }
   }
+  async function discard() {
+    if (busy || !window.confirm("Discard this draft and any unsaved changes? This cannot be undone.")) return;
+    if (initial?.updatedAt === undefined) return onClose();
+    setBusy("discard"); setError("");
+    try {
+      await api(`/api/drafts/${draft.id}`, { method: "DELETE" });
+      dirty.current = false;
+      onSent("Draft discarded.");
+    } catch (err) { setError((err as Error).message); }
+    finally { setBusy(""); }
+  }
   async function send(event: FormEvent) {
     event.preventDefault();
     if (!session.sendingEnabled) return setError("Sending is locked. Complete Email Sending setup first.");
@@ -117,12 +129,14 @@ export default function Compose({ initial, session, defaultFrom, onClose, onSent
             } else { setFiles(next); setError(""); changed(); }
             e.target.value = "";
           }} />
+          {notice && <div className="compose-notice">{notice}</div>}
           {!session.sendingEnabled && <div className="compose-notice">Outbound sending is locked until Cloudflare Email Sending setup and permitted use are confirmed.</div>}
           {error && <div className="inline-error" role="alert">{error}</div>}
           <div className="compose-footer">
             <button className="primary-button" type="submit" disabled={!session.sendingEnabled}>{busy === "send" ? <LoaderCircle className="spin" size={17} /> : <Send size={17} />}Send message</button>
             <button className="icon-button" type="button" aria-label="Attach files" onClick={() => fileInput.current?.click()}><Paperclip size={19} /></button>
             <button className="quiet-button draft-save" type="button" onClick={saveAndClose}><FileText size={15} />Save draft</button>
+            <button className="icon-button" type="button" aria-label="Discard draft" title="Discard draft" onClick={discard}><Trash2 size={17} /></button>
           </div>
         </fieldset>
       </form>
