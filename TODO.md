@@ -24,7 +24,10 @@ The default deployment should keep mail and application data in the owner's Clou
 - [x] Shared app switcher, mobile tabs, compact inbox and keyboard date navigation.
 - [x] Cloudflare Meet demo links, scheduling and joining from Calls and Calendar.
 - [x] Private Drive with reversible Trash, confirmed removal and versioned saves.
-- [x] Office text editing plus optional self-hosted Writer, Calc and Impress in WebAssembly.
+- [x] Browser editing for documents, spreadsheets, slides, Markdown and text, with optional self-hosted Writer, Calc and Impress.
+- [x] Autosave, save as copy, version conflict recovery and local download.
+- [x] Drive filters, sorting, attachment saving and a Drive file picker in Compose.
+- [x] Five selectable accents across the light and dark themes.
 
 ## Before relying on it for important mail
 
@@ -81,11 +84,13 @@ Done when the UI and API produce the same results for documented queries, invali
 Personal events are stored in D1. The calendar works without an external provider.
 
 - [ ] Show `.ics` invitations as event details: organizer, attendees, location, start/end time, time zone and recurrence. Parse calendar data as untrusted input.
-- [ ] Add a weekly time grid and multiple named calendars.
+- [x] Add a weekly time grid with event creation by hour.
+- [ ] Add multiple named calendars.
 - [ ] Handle recurring series and exceptions, organizer updates and cancellations. Keep stable event UIDs.
 - [ ] Add Accept/Tentative/Decline with explicit confirmation before sending an RSVP or invitation.
 - [ ] Add reminders through scheduled Workers/Queues, subject to the same permitted-use, quota and duplicate-send controls as email.
-- [ ] Import/export iCalendar files. Treat one-time import as import, not ongoing synchronization.
+- [x] Export a saved event, week or month to iCalendar.
+- [ ] Import iCalendar files with a preview and duplicate handling.
 - [ ] Decide whether CalDAV is worth maintaining. External calendar clients need a separate revocable authentication design; do not bypass Access with a shared permanent token.
 
 Test recurrence exceptions, organizer updates, duplicate invitations, time zones and cancellations before sending real meeting responses. Do not auto-accept invitations or fetch arbitrary subscription/meeting URLs.
@@ -108,6 +113,7 @@ Done when expired credentials do not affect email, reconnecting does not duplica
 - [ ] Add owner-only room creation, expiring join tokens, participant controls and a clear separation between room metadata and media transport.
 - [ ] Keep calls behind a provider adapter so a future provider can replace the Cloudflare implementation without changing the calendar or mail UI.
 - [x] Add meeting links to calendar events on request. No provider credentials are embedded in room links.
+- [x] Copy or email links to upcoming calls.
 - [ ] Test expired tokens, revoked rooms, reconnects, concurrent joins, recording access and provider outages.
 
 ## Platform extensions

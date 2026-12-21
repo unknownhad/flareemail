@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, Clock, List, MapPin, Plus } from "lucide-react";
+import { CalendarDays, CalendarPlus, CalendarRange, ChevronLeft, ChevronRight, Clock, Download, List, MapPin, Plus } from "lucide-react";
 import { isDay, type CalendarEvent } from "../../shared/calendar";
 import { api } from "../api";
 import Workspace, { type PageProps } from "../platform/Workspace";
 import { clockLabel, dayLabel, eventDays, eventTime, localDay, monthGrid, shiftDay, shiftMonth, timeZone } from "./dates";
 import EventEditor from "./EventEditor";
+import WeekView from "./WeekView";
+import { downloadCalendar } from "./ical";
 import { roomLink } from "../calls/meet";
 
 type EventPage = { events: CalendarEvent[]; hasMore: boolean };
@@ -60,12 +62,13 @@ export default function CalendarPage({ session, sessionError, refresh, onRefresh
     const hash = window.location.hash.slice(1);
     return inRange(hash) ? hash : localDay();
   });
-  const [agenda, setAgenda] = useState(false);
+  const [view, setView] = useState<"month" | "week" | "agenda">("month");
+  const weekly = view === "week";
   useEffect(() => {
     if (focusDate.current) activeDay.current?.focus();
     focusDate.current = false;
   }, [selected]);
-  const [editor, setEditor] = useState<{ event?: CalendarEvent }>();
+  const [editor, setEditor] = useState<{ event?: CalendarEvent; hour?: number }>();
   const month = selected.slice(0, 7);
   const grid = useMemo(() => monthGrid(month), [month]);
   const { events, loading, error } = useCalendar(grid.query, refresh);
@@ -75,6 +78,10 @@ export default function CalendarPage({ session, sessionError, refresh, onRefresh
     a.event.start.localeCompare(b.event.start) || a.event.title.localeCompare(b.event.title)), [events]);
   const days = grid.days.map((day) => ({ day, items: entries.filter(({ first, last }) => first <= day && day <= last) }));
   const selectedItems = days.find(({ day }) => day === selected)!.items;
+  const weekStart = Math.floor(grid.days.indexOf(selected) / 7) * 7;
+  const week = days.slice(weekStart, weekStart + 7);
+  const visibleEvents = entries.filter(({ first, last }) => weekly ? first <= week[6].day && last >= week[0].day :
+    first < grid.next && last >= grid.first).map(({ event }) => event);
   // A multi-day event belongs to every affected day, but appears just once in the agenda.
   const agendaDays = days.filter(({ day }) => day.startsWith(month)).map(({ day, items }) => ({
     day, items: items.filter(({ first }) => day === first || day === grid.first),
@@ -90,6 +97,9 @@ export default function CalendarPage({ session, sessionError, refresh, onRefresh
   }
   const edit = (event: CalendarEvent) => setEditor({ event });
   const monthTitle = dayLabel(grid.first, { month: "long", year: "numeric" });
+  const range = weekly ? "week" : "month";
+  const previous = weekly ? shiftDay(selected, -7) : shiftMonth(selected, -1);
+  const next = weekly ? shiftDay(selected, 7) : shiftMonth(selected, 1);
   const empty = (text: string) => !error && !loading && <div className="calendar-empty">
     <CalendarDays size={28} /><p>{text}</p>
     <button className="secondary-button" onClick={add}><Plus size={15} />Add event</button>
@@ -99,28 +109,34 @@ export default function CalendarPage({ session, sessionError, refresh, onRefresh
     primary={{ label: "New event", icon: CalendarPlus, run: add }} sidebar={(close) => <>
       <label className="calendar-jump"><span className="section-label">Jump to date</span>
         <input type="date" aria-label="Jump to date" min="1001-01-01" max="9998-12-31" value={selected}
-          onChange={(e) => { if (inRange(e.target.value)) { select(e.target.value); setAgenda(false); close(); } }} />
+          onChange={(e) => { if (inRange(e.target.value)) { select(e.target.value); if (!weekly) setView("month"); close(); } }} />
       </label>
       <div className="calendar-zone"><Clock size={15} /><div>Local time<br /><strong>{timeZone()}</strong></div></div>
       <div className="calendar-key"><span><i />Timed event</span><span><i />All day</span></div>
+      <button className="nav-item" disabled={loading || !!error || !visibleEvents.length} onClick={() => downloadCalendar(visibleEvents)}>
+        <Download size={16} />Export {range} (.ics)
+      </button>
     </>}>
       <div className="calendar-toolbar">
         <h2 aria-live="polite">{monthTitle}</h2>
         <div className="month-navigation">
-          <button className="icon-button" aria-label="Previous month" disabled={month === "1001-01"} onClick={() => select(shiftMonth(selected, -1))}><ChevronLeft size={18} /></button>
+          <button className="icon-button" aria-label={`Previous ${range}`} disabled={!inRange(previous)} onClick={() => select(previous)}><ChevronLeft size={18} /></button>
           <button className="secondary-button" onClick={() => select(localDay())}>Today</button>
-          <button className="icon-button" aria-label="Next month" disabled={month === "9998-12"} onClick={() => select(shiftMonth(selected, 1))}><ChevronRight size={18} /></button>
+          <button className="icon-button" aria-label={`Next ${range}`} disabled={!inRange(next)} onClick={() => select(next)}><ChevronRight size={18} /></button>
         </div>
         <div className="calendar-views" role="group" aria-label="Calendar view">
-          <button className="filter-toggle" aria-pressed={!agenda} onClick={() => setAgenda(false)}><CalendarDays size={14} />Month</button>
-          <button className="filter-toggle" aria-pressed={agenda} onClick={() => setAgenda(true)}><List size={15} />Agenda</button>
+          <button className="filter-toggle" aria-pressed={view === "month"} onClick={() => setView("month")}><CalendarDays size={14} />Month</button>
+          <button className="filter-toggle" aria-pressed={weekly} onClick={() => setView("week")}><CalendarRange size={15} />Week</button>
+          <button className="filter-toggle" aria-pressed={view === "agenda"} onClick={() => setView("agenda")}><List size={15} />Agenda</button>
         </div>
         <button className="primary-button calendar-add" onClick={add}><Plus size={16} />New event</button>
       </div>
       {error && <div role="alert" className="error-banner">{error}<button className="quiet-button" onClick={onRefresh}>Try again</button></div>}
-      {agenda ? <section className="month-agenda" key={month} aria-label="Monthly agenda" aria-busy={loading}>
+      {weekly ? <WeekView days={week} selected={selected} onSelect={select} onEdit={edit}
+        onAdd={(day, hour) => { select(day); setEditor({ hour }); }} /> :
+      view === "agenda" ? <section className="month-agenda" key={month} aria-label="Monthly agenda" aria-busy={loading}>
         {agendaDays.map(({ day, items }) => <div className="agenda-day" key={day}>
-          <button onClick={() => { select(day); setAgenda(false); }} className="agenda-day-label">
+          <button onClick={() => { select(day); setView("month"); }} className="agenda-day-label">
             {dayLabel(day, { weekday: "short", day: "numeric", month: "short" })}
           </button>
           <div>{items.map(({ event }) => <EventItem key={event.id} event={event} onEdit={edit} />)}</div>
@@ -157,7 +173,7 @@ export default function CalendarPage({ session, sessionError, refresh, onRefresh
           {!selectedItems.length && empty("No events on this day.")}
         </section>
       </div>}
-    {editor && <EventEditor event={editor.event} day={selected} onClose={() => setEditor(undefined)} onChanged={(event) => {
+    {editor && <EventEditor event={editor.event} day={selected} initialHour={editor.hour} onClose={() => setEditor(undefined)} onChanged={(event) => {
       setEditor(undefined);
       if (event) select(eventDays(event).first);
       onRefresh();

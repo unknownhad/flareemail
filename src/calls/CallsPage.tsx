@@ -2,7 +2,7 @@ import { useState } from "react";
 import { CalendarDays, CalendarPlus, Check, Copy, ExternalLink, Link2, Mail, Video } from "lucide-react";
 import Workspace, { type PageProps } from "../platform/Workspace";
 import { useCalendar } from "../calendar/CalendarPage";
-import { dayLabel, eventDays, eventTime, localDay, shiftDay } from "../calendar/dates";
+import { dayLabel, eventDays, eventTime, localDay, shiftDay, timeZone } from "../calendar/dates";
 import EventEditor from "../calendar/EventEditor";
 import Compose from "../Compose";
 import { meetOrigin, newRoom, roomLink } from "./meet";
@@ -18,7 +18,7 @@ export default function CallsPage({ session, sessionError, refresh, onRefresh }:
   const [query, setQuery] = useState("");
   const [copy, setCopy] = useState("");
   const [schedule, setSchedule] = useState("");
-  const [compose, setCompose] = useState(false);
+  const [compose, setCompose] = useState<{ subject: string; text: string }>();
   const [notice, setNotice] = useState("");
   const today = localDay();
   const to = shiftDay(today, 31);
@@ -28,6 +28,14 @@ export default function CallsPage({ session, sessionError, refresh, onRefresh }:
   const link = roomLink(query, true);
   const create = () => { setRoom(newRoom()); setCopy(""); setNotice(""); };
   const plan = () => setSchedule(room || newRoom());
+  async function copyRoom(url: string) {
+    setNotice("");
+    try { await navigator.clipboard.writeText(url); setCopy(url); }
+    catch { setCopy(""); setNotice(`Copy this meeting link manually: ${url}`); }
+  }
+  function share(url: string, subject = "Video meeting", when = "") {
+    setCompose({ subject, text: `${when ? `${when}\n\n` : ""}Join me on Cloudflare Meet:\n${url}\n\nAnyone with this link can join.` });
+  }
   return <Workspace service="calls" session={session} sessionError={sessionError}
     primary={{ icon: Video, label: "New meeting", run: create }} onRefresh={onRefresh} refreshing={loading}
     sidebar={(close) => <nav aria-label="Call actions">
@@ -44,13 +52,11 @@ export default function CallsPage({ session, sessionError, refresh, onRefresh }:
             <input className="suite-input" aria-label="Meeting link" value={room} readOnly onFocus={(e) => e.target.select()} />
             <div className="meeting-actions">
               <Join link={room} />
-              <button className="secondary-button" onClick={async () => {
-                try { await navigator.clipboard.writeText(room); setCopy(room); }
-                catch { setCopy("failed"); }
-              }}>{copy === room ? <><Check size={15} />Copied</> : <><Copy size={15} />Copy link</>}</button>
-              <button className="quiet-button" onClick={() => setCompose(true)}><Mail size={16} />Email link</button>
+              <button className="secondary-button" onClick={() => void copyRoom(room)}>
+                {copy === room ? <><Check size={15} />Copied</> : <><Copy size={15} />Copy link</>}
+              </button>
+              <button className="quiet-button" onClick={() => share(room)}><Mail size={16} />Email link</button>
             </div>
-            {copy === "failed" && <span role="alert">Select the meeting link and copy it manually.</span>}
           </> : <>
             <p>Make a link to share now, or add a meeting to your calendar.</p>
             <div><button className="primary-button" onClick={create}><Link2 size={16} />Create link</button></div>
@@ -67,15 +73,24 @@ export default function CallsPage({ session, sessionError, refresh, onRefresh }:
         </section>
       </div>
       <p className="service-note">Calls open in Cloudflare’s public Meet demo (formerly Orange Meets). Anyone with a room link can join without signing in to Flaremail. Avoid sensitive conversations.</p>
-      {notice && <p role="status">{notice}</p>}
+      {notice && <p role="status" className="meeting-notice">{notice}</p>}
       <h3>Next 31 days</h3>
       <section className="workspace-panel" aria-label="Upcoming calls" aria-busy={loading}>
         {error ? <p role="alert">{error}</p> : !calls.length && <p>{loading ? "Checking calendar…" : "No upcoming calls. Add a meeting link to an event to see it here."}</p>}
         {calls.map((event) => {
           const day = eventDays(event).first;
+          const url = roomLink(event.location);
+          const when = `${dayLabel(day, { month: "short", day: "numeric", year: "numeric" })} · ${eventTime(event)}`;
           return <div className="meeting-row" key={event.id}>
-            <a href={`/calendar#${day}`}><strong>{event.title}</strong><small>{dayLabel(day, { month: "short", day: "numeric" })} · {eventTime(event)}</small></a>
-            <Join link={roomLink(event.location)} />
+            <a href={`/calendar#${day}`}><strong>{event.title}</strong><small>{when}</small></a>
+            <div className="meeting-actions">
+              <button className="icon-button" aria-label={`Copy link for ${event.title}`} title="Copy link" onClick={() => void copyRoom(url)}>
+                {copy === url ? <Check size={17} /> : <Copy size={17} />}
+              </button>
+              <button className="icon-button" aria-label={`Email link for ${event.title}`} title="Email link"
+                onClick={() => share(url, event.title, event.allDay ? when : `${when} (${timeZone()})`)}><Mail size={17} /></button>
+              <Join link={url} />
+            </div>
           </div>;
         })}
       </section>
@@ -83,7 +98,7 @@ export default function CallsPage({ session, sessionError, refresh, onRefresh }:
     {schedule && <EventEditor day={today} initialLocation={schedule} onClose={() => setSchedule("")} onChanged={() => {
       setSchedule(""); setRoom(schedule); setNotice("Meeting saved to your calendar."); onRefresh();
     }} />}
-    {compose && <Compose session={session} initial={{ id: crypto.randomUUID(), from: session.addresses[0], to: [], cc: [], bcc: [], subject: "Video meeting", text: `Join me on Cloudflare Meet:\n${room}` }}
-      onClose={() => setCompose(false)} onSent={(message) => { setCompose(false); setNotice(message); }} />}
+    {compose && <Compose session={session} initial={{ id: crypto.randomUUID(), from: session.addresses[0], to: [], cc: [], bcc: [], ...compose }}
+      onClose={() => setCompose(undefined)} onSent={(message) => { setCompose(undefined); setNotice(message); }} />}
   </Workspace>;
 }

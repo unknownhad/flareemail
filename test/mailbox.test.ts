@@ -517,11 +517,12 @@ describe("workspace and private Drive", () => {
   const remove = (version: number) => worker.fetch(request(file, asJson("DELETE", { version })), testEnv());
 
   it("protects every service, engine asset, file and download and isolates the editor", async () => {
-    for (const url of ["/calls", "/drive", "/office", "/office/edit", "/office-engine/soffice.js", "/office-engine/soffice.wasm.0.bin", path, file, `${file}/download`]) {
+    for (const url of ["/calls", "/drive", "/office", "/office/edit", "/office/edit?desktop=1", "/assets/office-engine.worker-example.js", "/office-engine/soffice.js", "/office-engine/soffice.wasm.0.bin", path, file, `${file}/download`]) {
       expect((await worker.fetch(request(url, {}, ""), testEnv())).status).toBe(401);
       expect((await worker.fetch(request(url, {}, await signed("other@example.com")), testEnv())).status).toBe(403);
       const response = await get(url);
-      const editor = ["/office/edit", "/office-engine/soffice.js"].includes(url);
+      const editor = ["/office/edit?desktop=1", "/office-engine/soffice.js"].includes(url);
+      if (url === "/office/edit") expect(response.headers.get("Content-Security-Policy")).toContain("img-src 'self' data: blob:;");
       expect(response.headers.get("Content-Security-Policy")?.includes("'wasm-unsafe-eval'")).toBe(editor);
       expect(response.headers.get("Content-Security-Policy")).not.toContain("'unsafe-eval'");
       expect(response.headers.get("Cross-Origin-Embedder-Policy")).toBe(editor ? "require-corp" : null);
@@ -529,6 +530,18 @@ describe("workspace and private Drive", () => {
     }
     const cross = request(file, { method: "PUT", headers: { Origin: "https://other.example" } });
     expect((await worker.fetch(cross, testEnv())).status).toBe(403);
+  });
+  it("combines Drive file kinds with case-insensitive search and stable sorting", async () => {
+    await put("Report.DOCX", "Document");
+    await put("Annual report.rtf", "small", 0, `${path}/${crypto.randomUUID()}`);
+    await put("Report.csv", "Name,Value", 0, `${path}/${crypto.randomUUID()}`);
+    await put("Report.png", "Image", 0, `${path}/${crypto.randomUUID()}`);
+    const list = async (query: string) => (await (await get(`${path}?${query}`)).json<{ files: { name: string }[] }>()).files.map(({ name }) => name);
+    expect(await list("view=office&sort=name&q=REPORT")).toEqual(["Annual report.rtf", "Report.csv", "Report.DOCX"]);
+    expect(await list("kind=documents&sort=size")).toEqual(["Report.DOCX", "Annual report.rtf"]);
+    expect(await list("kind=spreadsheets")).toEqual(["Report.csv"]);
+    expect((await get(`${path}?sort=other`)).status).toBe(400);
+    expect((await get(`${path}?kind=other`)).status).toBe(400);
   });
   it("round-trips bytes, excludes R2 keys from metadata and checks revisions", async () => {
     const created = await put();

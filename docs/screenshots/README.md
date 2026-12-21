@@ -2,10 +2,11 @@
 
 ## Mailbox
 
-`mail-01-inbox.png` through `mail-08-mobile.png` show the local Flaremail UI
+`mail-01-inbox.png` through `mail-10-editor.png` show the local Flaremail UI
 with fictional messages, events, files and reserved example addresses. They
-cover the light inbox, dark reader, compose, calendar, calls, files, Office and
-the mobile app bar. To show Writer, Calc and Impress in the Office launcher,
+cover the light inbox, dark reader, compose, monthly and weekly calendar,
+calls, Drive, Office, the web document editor and the mobile app bar.
+To show the extra desktop LibreOffice option in the Office launcher,
 [prepare the engine](../USAGE.md#enabling-the-office-engine) first.
 
 Recreate them with:

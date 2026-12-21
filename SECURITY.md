@@ -13,9 +13,9 @@ Writes require the configured Origin. Cross-site browser mutations are rejected 
 New installer-created Access apps and owner policies use a 24-hour session.
 Existing apps need an explicit dashboard change; the Worker still rejects
 expired tokens. Longer sessions increase stolen-cookie exposure, so keep MFA
-and use shorter timeouts on shared devices. The appearance control stores only
-`flaremail.theme` (`light`, `dark` or `system`), never authentication tokens or
-mail content.
+and use shorter timeouts on shared devices. Appearance preferences use
+`flaremail.theme`, `flaremail.accent` and `flaremail.compact` in local storage.
+These keys contain no authentication tokens or mail content.
 
 ## Message content and storage
 
@@ -31,7 +31,8 @@ to that message, inspect bounded raster headers and return data URLs rather
 than publicly accessible attachment URLs. PNG/JPEG/GIF/WebP images are limited
 to 2 MiB, 8,192 pixels per dimension and 16 megapixels each. Client previews
 limit CID data to 8 MiB and process at most 24 images; no image decoder runs in
-the Worker. Unsupported files remain download-only; this is not malware scanning.
+the Worker. Other files can be downloaded or copied to Drive. Flaremail does
+not scan attachments for malware.
 
 External images are blocked by default, then enabled only after an explicit
 warning-backed click for the current message view. Loading is direct from the
@@ -45,6 +46,16 @@ and site cookies can be exposed after consent. Closing/reopening clears consent.
 
 General attachments download as octet-stream with safe filenames; Unicode and
 control-character edge cases are normalized before response headers.
+
+Drive uses the private R2 bucket plus an owner-scoped D1 index. Saving a
+message attachment creates a separate file. Sending that file as an attachment
+gives recipients a copy they can keep even if the Drive file is deleted.
+Office editors run on the private application origin. Only open files you trust.
+An editor worker or a cross-origin isolated tab is not a separate trust boundary.
+
+Exported calendars include notes and meeting links. Cloudflare Meet demo
+rooms are public to anyone with the URL. Access protects the mailbox and
+its calendar; it cannot restrict who enters a demo room.
 
 Inbound MIME is capped at 25 MiB, 256 KiB of aggregate headers, 4,096 parts, 20 levels of nesting, 8 inline `message/rfc822` levels and 4,096 forwarded addresses; at most 100 decoded attachments are indexed. A rejected parse keeps the original `.eml` and marks the message as a parse error rather than rendering partial content.
 

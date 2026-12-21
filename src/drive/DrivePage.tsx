@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ArrowLeft, ArrowRight, Download, File, FilePenLine, FileSpreadsheet, FileText, HardDrive, Pencil,
-  Presentation, RotateCcw, Search, Star, Trash2, Upload, X,
+  ArrowLeft, ArrowRight, Download, File as FileFallback, FilePenLine, FileSpreadsheet, FileText, HardDrive, Mail, Pencil,
+  Plus, Presentation, RotateCcw, Search, Star, Trash2, Upload, X,
 } from "lucide-react";
-import { driveEndpoint, extension, nameLimit, type DriveFile, type DrivePage as Listing, type DriveView, type FileChange } from "../../shared/drive";
+import { documentTypes, driveEndpoint, extension, fileGroups, nameLimit, textTypes, type DriveFile, type DriveView, type FileChange } from "../../shared/drive";
 import { api, jsonRequest } from "../api";
 import { formatBytes } from "../mailbox";
 import Workspace, { type PageProps } from "../platform/Workspace";
-import { downloadUrl, editable, editorUrl, hasOfficeEngine, putFile } from "./files";
+import { attachmentCopy, downloadUrl, editable, editorUrl, hasOfficeEngine, putFile } from "./files";
+import { useDriveList } from "./useDriveList";
+import Compose from "../Compose";
 
 const views = [
   { id: "all", label: "My files", icon: HardDrive },
@@ -15,17 +17,19 @@ const views = [
   { id: "trash", label: "Trash", icon: Trash2 },
 ] as const;
 const templates = [
-  { type: "odt", label: "Document" },
-  { type: "ods", label: "Spreadsheet" },
-  { type: "odp", label: "Presentation" },
+  { type: "docx", label: "Document" },
+  { type: "xlsx", label: "Spreadsheet" },
+  { type: "pptx", label: "Presentation" },
   { type: "txt", label: "Text note" },
+  { type: "md", label: "Markdown" },
 ];
+const officeAccept = [...documentTypes, ...textTypes].map((type) => `.${type}`).join(",");
 
 function FileIcon({ name }: { name: string }) {
   const type = extension(name);
-  const Icon = ["ods", "xlsx", "csv"].includes(type) ? FileSpreadsheet : ["odp", "pptx"].includes(type) ? Presentation :
-    ["odt", "docx", "txt", "md"].includes(type) ? FileText : File;
-  return <span className={`file-icon ${Icon === Presentation ? "warm" : Icon === FileText ? "blue" : ""}`}><Icon size={20} /></span>;
+  const Icon = fileGroups.spreadsheets.includes(type) ? FileSpreadsheet : fileGroups.presentations.includes(type) ? Presentation :
+    fileGroups.documents.includes(type) ? FileText : fileGroups.notes.includes(type) ? FilePenLine : FileFallback;
+  return <span className={`file-icon ${Icon === Presentation ? "warm" : Icon === FileText ? "blue" : Icon === FileSpreadsheet ? "green" : Icon === FilePenLine ? "purple" : ""}`}><Icon size={20} /></span>;
 }
 
 function FileDialog({ file, onClose, onChange }: {
@@ -67,36 +71,25 @@ function FileDialog({ file, onClose, onChange }: {
 export default function DrivePage({ session, sessionError, refresh, onRefresh, office = false }: PageProps & { office?: boolean }) {
   const [view, setView] = useState<DriveView>(office ? "office" : "all");
   const [query, setQuery] = useState("");
-  const [offset, setOffset] = useState(0);
-  const [result, setResult] = useState<Listing & { params: string }>();
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState("");
+  const [sort, setSort] = useState("modified");
+  const [kind, setKind] = useState("");
+  const [attachment, setAttachment] = useState<File>();
+  const { offset, setOffset, loading, loadError, files, hasMore } = useDriveList({ view, query, sort, kind, refresh });
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<DriveFile>();
   const input = useRef<HTMLInputElement>(null);
-  const params = new URLSearchParams({ view, q: query.trim(), offset: String(offset) }).toString();
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    setLoading(true);
-    setLoadError("");
-    const timer = window.setTimeout(() => {
-      api<Listing>(`${driveEndpoint}?${params}`, { signal }).then((data) => {
-        if (signal.aborted) return;
-        if (!Array.isArray(data.files)) throw new Error("File list unavailable.");
-        if (offset && !data.files.length) setOffset(offset - 50);
-        else setResult({ params, ...data });
-      }).catch((err) => { if (!signal.aborted) setLoadError(err.message); })
-        .finally(() => { if (!signal.aborted) setLoading(false); });
-    }, query ? 220 : 0);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [params, refresh, offset, query]);
-
-  const files = result?.params === params ? result.files : [];
   function navigate(next: DriveView) {
-    setView(next); setQuery(""); setOffset(0); setNotice(""); setError("");
+    setView(next); setQuery(""); setKind(""); setOffset(0); setNotice(""); setError("");
+  }
+  async function email(file: DriveFile) {
+    if (busy) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      setAttachment(await attachmentCopy(file, session.maxAttachmentBytes));
+    } catch (err) { setError((err as Error).message); }
+    finally { setBusy(false); }
   }
   async function change(file: DriveFile, changes?: FileChange) {
     setBusy(true); setError(""); setNotice("");
@@ -113,22 +106,26 @@ export default function DrivePage({ session, sessionError, refresh, onRefresh, o
     try {
       for (const item of items) {
         setNotice(`Uploading ${count + 1} of ${items.length}…`);
-        await putFile(crypto.randomUUID(), item.name, 0, item);
+        if (office && ![...documentTypes, ...textTypes].includes(extension(item.name))) {
+          throw new Error("Use Drive for files outside the supported Office formats.");
+        }
+        const stored = await putFile(crypto.randomUUID(), item.name, 0, item);
         count++;
+        if (office && items.length === 1 && editable(stored)) window.location.assign(editorUrl(stored));
       }
     } catch (err) { setError(`${items[count].name}: ${(err as Error).message} Upload stopped.`); }
     finally {
       setBusy(false);
       if (count) {
         if (!office) setView("all");
-        setQuery(""); setOffset(0); onRefresh();
+        setQuery(""); setKind(""); setSort("modified"); setOffset(0); onRefresh();
       }
       setNotice(count ? `${count} ${count === 1 ? "file" : "files"} uploaded to Drive.` : "");
     }
   }
   const pick = () => input.current?.click();
   const primary = office
-    ? { icon: FilePenLine, label: "New note", run: () => window.location.assign("/office/edit?new=txt") }
+    ? { icon: Plus, label: "New document", run: () => window.location.assign("/office/edit?new=docx") }
     : { icon: Upload, label: "Upload files", run: pick, disabled: busy };
   const heading = office ? "My documents" : views.find((item) => item.id === view)!.label;
   return <Workspace service={office ? "office" : "drive"} session={session} sessionError={sessionError}
@@ -136,7 +133,7 @@ export default function DrivePage({ session, sessionError, refresh, onRefresh, o
     sidebar={(close) => <>
       <nav aria-label={office ? "Document actions" : "Drive views"}>
         {office ? <>
-          <button className="nav-item" disabled={busy} onClick={() => { close(); pick(); }}><Upload size={17} />Upload files</button>
+          <button className="nav-item" disabled={busy} onClick={() => { close(); pick(); }}><Upload size={17} />Upload & open</button>
           <a className="nav-item" href="/drive"><HardDrive size={17} />My files</a>
         </> : <>
           {views.map((item) => <button className={`nav-item ${view === item.id ? "active" : ""}`} key={item.id}
@@ -146,31 +143,45 @@ export default function DrivePage({ session, sessionError, refresh, onRefresh, o
           <a className="nav-item" href="/office"><FilePenLine size={17} />Office documents</a>
         </>}
       </nav>
+      {office && hasOfficeEngine && <details className="classic-options">
+        <summary>Desktop LibreOffice</summary>
+        <p>For OpenDocument files. Requires 1 GiB RAM and an 81 MiB download.</p>
+        {["odt", "ods", "odp"].map((ext, index) => <a key={ext} href={`/office/edit?new=${ext}&desktop=1`}>New {["Writer", "Calc", "Impress"][index]} file .{ext}</a>)}
+      </details>}
       <p className="sidebar-note">Private files · 16 MiB each<br />Stored in Cloudflare R2
-        {office && hasOfficeEngine && <><br /><a href="/office-notices.txt" target="_blank" rel="noopener noreferrer">Office licenses ↗</a></>}
+        {office && <><br /><a href="/office-notices.txt" target="_blank" rel="noopener noreferrer">Office licenses ↗</a></>}
       </p>
     </>}>
     <div className="service-body" onDragOver={(e) => e.preventDefault()} onDrop={(e) => {
       e.preventDefault(); void upload(Array.from(e.dataTransfer.files));
     }}>
-      <input type="file" multiple hidden aria-label="Choose files" ref={input} onChange={(e) => {
+      <input type="file" multiple hidden accept={office ? officeAccept : undefined} aria-label="Choose files" ref={input} onChange={(e) => {
         void upload(Array.from(e.target.files ?? [])); e.target.value = "";
       }} />
       {office && <>
-        <h2>Create a file</h2>
-        <div className="templates">
-          {templates.filter((item) => item.type === "txt" || hasOfficeEngine).map((item) =>
-            <a key={item.type} href={`/office/edit?new=${item.type}`} className="template workspace-panel">
-              <FileIcon name={`file.${item.type}`} /><strong>{item.label}</strong><small>.{item.type}</small>
-            </a>)}
-          <button className="template workspace-panel" disabled={busy} onClick={pick}><Upload size={19} />Upload</button>
+        <div className="files-heading"><h2>Create a file</h2>
+          <button className="secondary-button" disabled={busy} onClick={pick}><Upload size={16} />Upload & open</button>
         </div>
-        <p className="service-note">{hasOfficeEngine
-          ? "Writer, Calc and Impress run in your browser. Allow about 81 MiB to load the editor. Use a desktop and open only trusted files."
-          : "This installation supports UTF-8 text, Markdown and CSV. Prepare the optional LibreOffice engine to enable documents, spreadsheets and presentations."}</p>
+        <div className="templates">
+          {templates.map((item) =>
+            <a key={item.type} href={`/office/edit?new=${item.type}`} className={`template workspace-panel create-${item.type}`}>
+              <span className="template-preview" aria-hidden><i /><i /><i /><i /></span>
+              <span className="template-label"><FileIcon name={`file.${item.type}`} /><strong>{item.label}</strong><small>.{item.type}</small></span>
+            </a>)}
+        </div>
+        <p className="service-note">Drop a trusted file here to upload and open it. OpenDocument, CSV and older Office files save as new copies.</p>
       </>}
       <div className="files-heading">
         <h2>{heading}</h2>
+        <div className="file-filters">
+          <select aria-label="Filter by file type" value={kind} onChange={(e) => { setKind(e.target.value); setOffset(0); }}>
+            <option value="">All types</option>
+            {Object.keys(fileGroups).map((group) => <option key={group} value={group}>{group[0].toUpperCase() + group.slice(1)}</option>)}
+          </select>
+          <select aria-label="Sort files" value={sort} onChange={(e) => { setSort(e.target.value); setOffset(0); }}>
+            <option value="modified">Last modified</option><option value="name">Name A–Z</option><option value="size">Largest first</option>
+          </select>
+        </div>
         <div className="search-box">
           <Search size={16} />
           <input aria-label="Search files" value={query} maxLength={nameLimit} placeholder="Search files" onChange={(e) => { setQuery(e.target.value); setOffset(0); }} />
@@ -184,9 +195,9 @@ export default function DrivePage({ session, sessionError, refresh, onRefresh, o
       <section className="workspace-panel file-list" aria-label="Files" aria-busy={busy || loading}>
         {!files.length && !loadError && <div className="calendar-empty">
           <HardDrive size={30} />
-          <p>{loading ? "Loading files…" : query ? "No matching files." : view === "trash" ? "Trash is empty." :
+          <p>{loading ? "Loading files…" : query || kind ? "No matching files." : view === "trash" ? "Trash is empty." :
             view === "starred" ? "Star a file to find it here." : office ? "Documents saved to Drive will appear here." : "Your Drive is empty."}</p>
-          {!loading && !query && view === "all" && <button className="secondary-button" onClick={pick} disabled={busy}>Choose files</button>}
+          {!loading && !query && !kind && view === "all" && <button className="secondary-button" onClick={pick} disabled={busy}>Choose files</button>}
         </div>}
         {!!files.length && <div className="file-row file-caption" aria-hidden="true"><span>Name</span><span>Modified</span><span>Size</span><span /></div>}
         {files.map((file) => {
@@ -209,19 +220,22 @@ export default function DrivePage({ session, sessionError, refresh, onRefresh, o
                   <Star size={16} fill={file.starred ? "currentColor" : "none"} />
                 </button>
                 <a className="icon-button" href={downloadUrl(file)} download={file.name} aria-label={`Download ${file.name}`} title="Download"><Download size={16} /></a>
+                <button disabled={busy} className="icon-button" aria-label={`Email ${file.name}`} title="Email a copy" onClick={() => void email(file)}><Mail size={16} /></button>
                 <button disabled={busy} className="icon-button" aria-label={`Rename ${file.name}`} title="Rename" onClick={() => setDialog(file)}><Pencil size={15} /></button>
                 <button disabled={busy} className="icon-button" aria-label={`Move ${file.name} to Trash`} title="Move to Trash" onClick={() => changeFile({ trashed: true })}><Trash2 size={16} /></button>
               </>}
             </div>
           </div>;
         })}
-        {(offset > 0 || result?.hasMore) && <div className="file-pages">
+        {(offset > 0 || hasMore) && <div className="file-pages">
           <button className="icon-button" aria-label="Previous files" disabled={!offset || loading} onClick={() => setOffset(offset - 50)}><ArrowLeft size={16} /></button>
           {offset + 1}–{offset + files.length}
-          <button className="icon-button" aria-label="Next files" disabled={!result?.hasMore || loading} onClick={() => setOffset(offset + 50)}><ArrowRight size={16} /></button>
+          <button className="icon-button" aria-label="Next files" disabled={!hasMore || loading} onClick={() => setOffset(offset + 50)}><ArrowRight size={16} /></button>
         </div>}
       </section>
     </div>
     {dialog && <FileDialog file={dialog} onClose={() => setDialog(undefined)} onChange={(changes) => change(dialog, changes)} />}
+    {attachment && <Compose session={session} initialAttachment={attachment} onClose={() => setAttachment(undefined)}
+      onSent={(value) => { setAttachment(undefined); setNotice(value); }} />}
   </Workspace>;
 }

@@ -24,7 +24,7 @@ export default defineConfig({
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const path = req.url?.split("?")[0];
-        if (path === "/office/edit" || path === "/office-engine/soffice.js") {
+        if ((path === "/office/edit" && new URL(req.url!, "http://localhost").searchParams.get("desktop") === "1") || path === "/office-engine/soffice.js") {
           res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
           res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
         }

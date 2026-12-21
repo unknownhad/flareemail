@@ -1,16 +1,17 @@
-import { readFile } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 
 const origin = process.argv[2] || "https://inbox.example.com";
 if (!/^https:\/\/[a-z0-9.-]+$/.test(origin)) throw new Error("Pass the HTTPS mailbox origin without a trailing slash.");
 const paths = ["/", "/favicon.svg", "/api/session", "/api/messages", "/api/drafts", "/api/messages/aaaaaaaa/raw", "/api/messages/aaaaaaaa/attachments/aaaaaaaa", "/api/messages/aaaaaaaa/inline/aaaaaaaa"];
-paths.push("/calendar", "/api/calendar/events", "/calls", "/drive", "/office", "/office/edit", "/office-thread.js",
-  "/office-engine/soffice.js", "/office-engine/soffice.wasm.0.bin", "/api/drive/files",
+paths.push("/calendar", "/api/calendar/events", "/calls", "/drive", "/office", "/office/edit", "/office/edit?new=docx",
+  "/office/edit?new=odt&desktop=1", "/office-thread.js", "/office-notices.txt", "/api/drive/files",
   "/api/drive/files/11111111-1111-4111-8111-111111111111/download");
-try {
-  const html = await readFile(new URL("../dist/index.html", import.meta.url), "utf8");
-  for (const match of html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)) paths.push(match[1]);
-} catch {
-  // Local build assets are optional; all standard private routes are still checked.
+for (const dir of ["assets", "office-engine"]) {
+  const files = await readdir(new URL(`../dist/${dir}/`, import.meta.url)).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    return dir === "office-engine" ? ["soffice.js", "soffice.wasm.0.bin"] : [];
+  });
+  for (const file of files) paths.push(`/${dir}/${encodeURIComponent(file)}`);
 }
 let failed = false;
 for (const path of paths) {

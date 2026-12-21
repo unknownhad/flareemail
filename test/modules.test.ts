@@ -1,4 +1,5 @@
 import { createMimeMessage } from "mimetext";
+import { zipSync } from "fflate";
 import { describe, expect, it, vi } from "vitest";
 import { summary } from "../worker/api/common";
 import { inspectMessageSafety } from "../worker/content";
@@ -11,6 +12,57 @@ import { SERVICE_CATALOG, availableServices, getService } from "../shared/servic
 import { roomLink, newRoom, meetOrigin } from "../src/calls/meet";
 import { MAX_INLINE_IMAGE_BYTES, normalizeContentId, rasterImageInfo } from "../shared/images";
 import { pngBytes } from "./image-fixture";
+import { calendarText } from "../src/calendar/ical";
+import { blankFile, checkPackage, outputType } from "../src/office/formats";
+
+describe("browser Office formats", () => {
+  it("opens matching nonempty templates and rejects missing, mismatched and encrypted packages", () => {
+    for (const ext of ["docx", "xlsx", "pptx"]) {
+      expect(() => checkPackage(blankFile(ext).buffer, ext)).not.toThrow();
+      expect(() => checkPackage(new ArrayBuffer(0), ext)).toThrow("readable");
+    }
+    expect(() => checkPackage(blankFile("xlsx").buffer, "docx")).toThrow("readable");
+    expect(() => checkPackage(Uint8Array.of(0xd0, 0xcf).buffer, "docx")).toThrow("password protected");
+    expect(["odt", "ods", "odp", "doc", "xls", "ppt", "csv", "rtf"].map(outputType))
+      .toEqual(["docx", "xlsx", "pptx", "docx", "xlsx", "pptx", "xlsx", "docx"]);
+  });
+  it("rejects a package with too many parts before starting the editor", () => {
+    const parts = Object.fromEntries(Array.from({ length: 4096 }, (_, i) => [`part${i}`, new Uint8Array(0)]));
+    const bytes = new Uint8Array(zipSync({ ...parts, "word/document.xml": Uint8Array.of(1) }, { level: 0 }));
+    expect(() => checkPackage(bytes.buffer, "docx")).toThrow("expands beyond");
+  });
+  it("bounds both a single part and the whole declared expansion before opening", () => {
+    // Set only the directory sizes; the test never allocates a large document.
+    function packageSizes(sizes: number[]) {
+      const parts = sizes.map((_, i) => [i ? `part${i}` : "word/document.xml", Uint8Array.of(1)]);
+      const bytes = new Uint8Array(zipSync(Object.fromEntries(parts), { level: 0 }));
+      const view = new DataView(bytes.buffer);
+      let entry = view.getUint32(bytes.length - 6, true);
+      for (const size of sizes) {
+        view.setUint32(entry + 24, size, true);
+        entry += 46 + view.getUint16(entry + 28, true);
+      }
+      return bytes.buffer;
+    }
+    const limit = 32 * 1024 * 1024;
+    expect(() => checkPackage(packageSizes([limit, limit, limit]), "docx")).not.toThrow();
+    expect(() => checkPackage(packageSizes([limit + 1]), "docx")).toThrow("expands beyond");
+    expect(() => checkPackage(packageSizes([limit, limit, limit, 1]), "docx")).toThrow("expands beyond");
+  });
+});
+
+describe("iCalendar export", () => {
+  it("keeps exclusive all-day dates and escapes and folds UTF-8 event text", () => {
+    const title = "Team, review; 🗓".repeat(9);
+    const file = calendarText([{ id: "studio", title, version: 3, allDay: true, start: "2026-03-08", end: "2026-03-10",
+      location: "One\\Two", notes: "Ideas\r\nSecond line" }]);
+    expect(file).toContain("DTSTART;VALUE=DATE:20260308\r\nDTEND;VALUE=DATE:20260310\r\n");
+    expect(file).toContain("SEQUENCE:2\r\n");
+    expect(file).toContain("LOCATION:One\\\\Two\r\nDESCRIPTION:Ideas\\nSecond line\r\n");
+    expect(file.replaceAll("\r\n ", "")).toContain(`SUMMARY:${"Team\\, review\\; 🗓".repeat(9)}\r\n`);
+    for (const line of file.split("\r\n")) expect(new TextEncoder().encode(line).length).toBeLessThanOrEqual(75);
+  });
+});
 
 describe("encoding boundaries", () => {
   it("encodes binary data in bounded chunks", () => {

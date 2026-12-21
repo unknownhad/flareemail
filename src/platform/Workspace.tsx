@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { LockKeyhole, LogOut, Menu, RefreshCw, X, type LucideIcon } from "lucide-react";
+import { Check, LockKeyhole, LogOut, Menu, RefreshCw, X, type LucideIcon } from "lucide-react";
 import ServiceNavigation from "../components/ServiceNavigation";
 import ThemeControl from "../components/ThemeControl";
 import { initials } from "../mailbox";
 import type { Session } from "../types";
 import { getService, serviceIcons, type ServiceId } from "./serviceCatalog";
+import { accents, useTheme } from "../theme";
 
 export type PageProps = { session: Session; sessionError: string; refresh: number; onRefresh(): void };
 type Props = Pick<PageProps, "session" | "sessionError"> & {
@@ -20,6 +21,7 @@ type Props = Pick<PageProps, "session" | "sessionError"> & {
 
 export default function Workspace({ service, session, sessionError, primary, sidebar, header, onRefresh, refreshing, children, className = "" }: Props) {
   const [open, setOpen] = useState(false);
+  const { accent, setAccent } = useTheme();
   const drawer = useRef<HTMLDialogElement>(null);
   const close = () => setOpen(false);
   const label = getService(service)!.label;
@@ -50,6 +52,12 @@ export default function Workspace({ service, session, sessionError, primary, sid
     </button>
     {sidebar(close)}
     <div className="sidebar-bottom">
+      <div className="swatches" role="group" aria-label="Accent color">
+        {accents.map((color) => <button key={color} data-accent={color} aria-label={`${color} accent`}
+          title={`${color} accent`} aria-pressed={accent === color} onClick={() => setAccent(color)}>
+          {accent === color && <Check size={14} strokeWidth={3} />}
+        </button>)}
+      </div>
       <div className="account">
         <span className="avatar owner-avatar">{initials(session.owner)}</span>
         <div><strong>Signed in as</strong><small title={session.owner}>{session.owner}</small></div>

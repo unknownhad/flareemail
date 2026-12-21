@@ -1,0 +1,79 @@
+.office-editor { margin-left: var(--rail); color: var(--text); }
+.office-editor.focus-mode { margin: 0; }
+.editing-area { height: 100dvh; display: flex; flex-direction: column; background: var(--canvas); }
+.office-header, .edit-actions, .editor-name, .edit-status, .autosave, .format-note {
+  display: flex; align-items: center; gap: 7px;
+}
+.office-header { padding: 12px 18px; background: var(--surface); gap: 15px; flex-wrap: wrap; border-bottom: 1px solid var(--border); }
+.office-header .icon-button { height: 36px; width: 36px; }
+.office-header .primary-button, .editor-recovery .primary-button { font-size: 13px; padding: 10px 16px; }
+.editor-name { max-width: 450px; min-width: 0; flex: 1 1 135px; font-weight: 620; }
+.office-header .editor-name input { font-size: 16px; border-color: transparent; padding: 7px; }
+.editor-name input:hover, .editor-name input:focus { border-color: var(--border); }
+.editor-name span, .edit-status, .autosave, .note-count, .format-note { font-weight: 500; font-size: 12px; color: var(--muted); }
+.edit-status { margin-right: auto; }
+.edit-status svg { color: var(--accent); }
+.autosave { cursor: pointer; gap: 5px; }
+.autosave input { width: 16px; height: 16px; accent-color: var(--accent); }
+.format-note { padding: 8px 20px; flex-wrap: wrap; background: var(--surface-soft); }
+.format-note a { color: var(--accent); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.editor-sheet { position: relative; flex: 1; min-height: 0; overflow: auto; }
+.editor-sheet > textarea, #qtcanvas {
+  display: block; width: 100%; height: 100%; padding: 0; border: 0; resize: none;
+  background: var(--surface); color: var(--text);
+}
+#qtcanvas { min-width: 780px; min-height: 540px; outline: none; user-select: none; }
+.editor-sheet > textarea {
+  padding: clamp(18px, 5vw, 64px) max(20px, calc((100% - 72ch) / 2)); font-size: 17px; line-height: 1.8;
+}
+.editor-sheet > textarea:focus-visible { outline-offset: -3px; }
+.engine-loading, .editor-recovery { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 12px; color: var(--accent); }
+.editor-recovery { flex-direction: column; padding: 20px; text-align: center; }
+.editor-recovery :is(h2,p) { margin: 0; color: var(--text); }
+.editor-recovery p { max-width: 58ch; line-height: 1.6; color: var(--muted); }
+.editor-recovery > div { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.note-count { padding: 8px 22px; border-top: 1px solid var(--border); }
+.editor-sheet .web-office { border: 0; border-radius: 0; }
+.web-office .de-title, .web-office .de-bar > .de-mode:has(+ .de-progress) { display: none; }
+.web-office .de-bar .de-status + .de-status { margin-right: auto; }
+@media (max-width: 900px) {
+  .office-header { gap: 6px; padding: 8px; }
+  .edit-actions { gap: 3px; }
+  .edit-actions .theme-control { display: none; }
+}
+@media (max-width: 700px) {
+  .office-editor .app-switcher { display: none; }
+  .web-office .de-zoom :is(button,span) { min-width: 36px; min-height: 36px; align-content: center; }
+  .office-editor.focus-mode :is(.editor-name, .autosave, .format-note, .note-count, .web-office .de-bar) { display: none; }
+  .office-editor.focus-mode .office-header { display: flex; flex-wrap: nowrap; padding-block: 3px; }
+  .office-editor.focus-mode .office-header .edit-status { order: 0; }
+  .office-editor.focus-mode .edit-actions { flex: none; }
+  .office-header .edit-status { order: 3; }
+  .office-header .autosave { order: 4; }
+  .edit-actions { margin-left: auto; }
+  .office-header .primary-button { padding: 9px; }
+  .office-header .editor-name { flex: 1 1 100px; }
+  .editor-name span { display: none; }
+  .office-header .icon-button { width: 32px; }
+  .format-note { padding: 6px 12px; font-size: 11px; }
+}
+@media (max-width: 490px) {
+  .web-office .de-bar { padding-inline: 7px; gap: 5px; }
+  .web-office .de-bar .de-status { display: none; }
+  .web-office .de-bar .de-badge { margin-right: auto; }
+  .office-header { display: grid; grid-template-columns: 32px minmax(0,1fr) auto auto; gap: 2px 5px; }
+  .office-header .editor-name { grid-column: 2 / 4; }
+  .office-header .edit-status { grid-column: 1 / 3; grid-row: 2; font-size: 11px; }
+  .office-header .autosave { grid-column: 4; grid-row: 1; justify-self: end; font-size: 11px; }
+  .edit-actions { grid-column: 3 / 5; grid-row: 2; justify-self: end; }
+  .edit-actions .primary-button svg { display: none; }
+  .edit-status svg { display: none; }
+}
+@media (max-width: 370px) {
+  .web-office .de-bar .de-badge { display: none; }
+  .web-office .de-bar .de-cm-toggle { margin-left: auto; }
+}
+@media print {
+  .office-header, .office-editor .app-switcher, .format-note { display: none; }
+  .office-editor { margin-left: 0; }
+}

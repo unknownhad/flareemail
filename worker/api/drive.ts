@@ -1,5 +1,5 @@
 import {
-  documentTypes, driveEndpoint, driveLimit, fileId, textTypes, validName, type DriveFile,
+  documentTypes, driveEndpoint, driveLimit, fileGroups, fileId, fileOrders, textTypes, validName, type DriveFile,
 } from "../../shared/drive";
 import { downloadHeaders, HttpError, json, readJson, readLimited } from "../security";
 import type { Env } from "../types";
@@ -14,13 +14,16 @@ async function list(db: D1Database, owner: string, params: URLSearchParams) {
   const view = params.get("view") ?? "all";
   const search = (params.get("q") ?? "").trim();
   const offset = Number(params.get("offset") ?? 0);
+  const kind = params.get("kind") || "";
+  const order = params.get("sort") || "modified";
   if (!["all", "office", "starred", "trash"].includes(view) || !Number.isSafeInteger(offset) ||
+      (kind && !Object.hasOwn(fileGroups, kind)) || !fileOrders.some((item) => item === order) ||
       offset < 0 || offset > 1000000 || search.length > 160) throw new HttpError(400, "Invalid Drive filter.");
   const where = ["owner=?", "trashed=?"];
   const values: (number | string)[] = [owner, Number(view === "trash")];
   if (view === "starred") where.push("starred=1");
-  if (view === "office") {
-    const formats = [...documentTypes, ...textTypes];
+  if (kind || view === "office") {
+    const formats = kind ? fileGroups[kind as keyof typeof fileGroups] : [...documentTypes, ...textTypes];
     where.push(`(${formats.map(() => "name LIKE ?").join(" OR ")})`);
     values.push(...formats.map((suffix) => `%.${suffix}`));
   }
@@ -28,8 +31,9 @@ async function list(db: D1Database, owner: string, params: URLSearchParams) {
     where.push("instr(lower(name), lower(?)) > 0");
     values.push(search);
   }
+  const sort = order === "name" ? "name COLLATE NOCASE" : order === "size" ? "size DESC" : "modified DESC";
   const { results } = await db.prepare(
-    `SELECT ${columns} FROM drive_files WHERE ${where.join(" AND ")} ORDER BY modified DESC, id LIMIT 51 OFFSET ?`,
+    `SELECT ${columns} FROM drive_files WHERE ${where.join(" AND ")} ORDER BY ${sort}, id LIMIT 51 OFFSET ?`,
   ).bind(...values, offset).all<Row>();
   return json({ files: results.slice(0, 50).map(present), hasMore: results.length > 50 });
 }

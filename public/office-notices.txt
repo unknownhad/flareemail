@@ -1,3 +1,13 @@
+Flare Office: web editor
+
+@p10node/office-engine 0.23.0, https://github.com/p10node/office-engine
+Copyright (c) 2026 p10node
+
+fflate 0.8.4, https://github.com/101arrowz/fflate
+Copyright (c) 2026 Arjun Barrett
+
+Both are distributed under the MIT License reproduced below.
+
 Flare Office: optional WebAssembly editor
 
 The browser editor uses a private, operator-prepared copy of ZetaOffice

@@ -3,7 +3,15 @@ export const driveLimit = 16 * 1024 * 1024;
 export const textLimit = 1024 * 1024;
 export const nameLimit = 160;
 export const fileId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
-export const documentTypes = ["odt", "ods", "odp", "docx", "xlsx", "pptx"];
+export const desktopTypes = ["odt", "ods", "odp", "docx", "xlsx", "pptx"];
+export const documentTypes = [...desktopTypes, "doc", "xls", "ppt", "rtf"];
+export const fileGroups = {
+  documents: ["docx", "odt", "doc", "rtf"],
+  spreadsheets: ["xlsx", "ods", "xls", "csv"],
+  presentations: ["pptx", "odp", "ppt"],
+  notes: ["md", "txt"],
+};
+export const fileOrders = ["modified", "name", "size"] as const;
 export const textTypes = ["txt", "md", "csv"];
 export const extension = (name: string) => name.split(".").at(-1)!.toLowerCase();
 export type DriveView = "all" | "starred" | "trash" | "office";

@@ -70,7 +70,7 @@ export function checkOrigin(request: Request, env: Env) {
   }
 }
 
-export function secureResponse(response: Response, officeEditor = false): Response {
+export function secureResponse(response: Response, desktop = false, officeEditor = false): Response {
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "no-store, private");
   headers.set("X-Content-Type-Options", "nosniff");
@@ -78,14 +78,14 @@ export function secureResponse(response: Response, officeEditor = false): Respon
   headers.set("X-Frame-Options", "DENY");
   headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
   headers.set("Strict-Transport-Security", "max-age=31536000");
-  if (officeEditor) {
+  if (desktop) {
     headers.set("Cross-Origin-Opener-Policy", "same-origin");
     headers.set("Cross-Origin-Embedder-Policy", "require-corp");
   }
   headers.set(
     "Content-Security-Policy",
-    `default-src 'self'; script-src 'self'${officeEditor ? " 'wasm-unsafe-eval'" : ""}; ` +
-    `style-src 'self' 'unsafe-inline'; img-src 'self' data:${officeEditor ? "" : " https:"}; ` +
+    `default-src 'self'; script-src 'self'${desktop ? " 'wasm-unsafe-eval'" : ""}; ` +
+    `style-src 'self' 'unsafe-inline'; img-src 'self' data:${desktop ? "" : officeEditor ? " blob:" : " https:"}; ` +
     "connect-src 'self'; frame-src 'self' about:; font-src 'self'; object-src 'none'; " +
     "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   );

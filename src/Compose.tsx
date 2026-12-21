@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { FileText, LoaderCircle, Paperclip, Send, Trash2, X } from "lucide-react";
+import { FileText, HardDrive, LoaderCircle, Paperclip, Send, Trash2, X } from "lucide-react";
+import DrivePicker from "./drive/DrivePicker";
 import { api, jsonRequest } from "./api";
 import { splitRecipients } from "./mailbox";
 import type { Draft, Session } from "./types";
 
-export default function Compose({ initial, notice, session, defaultFrom, onClose, onSent }: {
+export default function Compose({ initial, initialAttachment, notice, session, defaultFrom, onClose, onSent }: {
   initial?: Draft;
+  initialAttachment?: File;
   notice?: string;
   session: Session;
   defaultFrom?: string;
@@ -19,20 +21,21 @@ export default function Compose({ initial, notice, session, defaultFrom, onClose
   const [cc, setCc] = useState(draft.cc.join(", "));
   const [bcc, setBcc] = useState(draft.bcc.join(", "));
   const [showCopies, setShowCopies] = useState(!!(cc || bcc));
-  const [files, setFiles] = useState<File[]>([]);
+  const [files, setFiles] = useState<File[]>(() => initialAttachment ? [initialAttachment] : []);
+  const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [sendKey, setSendKey] = useState(() => crypto.randomUUID());
   const fileInput = useRef<HTMLInputElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
-  const dirty = useRef(false);
+  const dirty = useRef(!!initialAttachment);
   const uncertain = useRef(false);
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     dialog.current?.querySelector<HTMLInputElement>("input")?.focus();
     const handleKey = (event: KeyboardEvent) => {
-      if (event.key !== "Tab" || !dialog.current) return;
+      if (event.key !== "Tab" || !dialog.current || (event.target as Element)?.closest?.("dialog")) return;
       const elements = [...dialog.current.querySelectorAll<HTMLElement>("button:not(:disabled),input,select,textarea,a[href]")];
       const first = elements[0], last = elements[elements.length - 1];
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
@@ -134,12 +137,18 @@ export default function Compose({ initial, notice, session, defaultFrom, onClose
           {error && <div className="inline-error" role="alert">{error}</div>}
           <div className="compose-footer">
             <button className="primary-button" type="submit" disabled={!session.sendingEnabled}>{busy === "send" ? <LoaderCircle className="spin" size={17} /> : <Send size={17} />}Send message</button>
-            <button className="icon-button" type="button" aria-label="Attach files" onClick={() => fileInput.current?.click()}><Paperclip size={19} /></button>
+            <button className="icon-button" type="button" aria-label="Attach files" title="Attach from device" onClick={() => fileInput.current?.click()}><Paperclip size={19} /></button>
+            <button className="icon-button" type="button" aria-label="Attach from Drive" title="Attach from Drive" disabled={files.length >= 10}
+              onClick={() => setPicking(true)}><HardDrive size={19} /></button>
             <button className="quiet-button draft-save" type="button" onClick={saveAndClose}><FileText size={15} />Save draft</button>
             <button className="icon-button" type="button" aria-label="Discard draft" title="Discard draft" onClick={discard}><Trash2 size={17} /></button>
           </div>
         </fieldset>
       </form>
+      {picking && <DrivePicker remaining={session.maxAttachmentBytes - files.reduce((sum, file) => sum + file.size, 0)}
+        onClose={() => setPicking(false)} onPick={(file) => {
+          setFiles([...files, file]); setError(""); setPicking(false); changed();
+        }} />}
     </div>
   </div>;
 }

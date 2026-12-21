@@ -1,30 +1,76 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Copy, Download, LoaderCircle, Save } from "lucide-react";
-import { driveEndpoint, extension, fileId, nameLimit, textLimit, textTypes, validName, type DriveFile } from "../../shared/drive";
-import Workspace, { type PageProps } from "../platform/Workspace";
+import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import type { ViewerController } from "@p10node/office-engine";
+import { ArrowLeft, CloudCheck, Copy, Download, FileWarning, LoaderCircle, Maximize2, Minimize2, Save } from "lucide-react";
+import { desktopTypes, driveEndpoint, extension, fileId, nameLimit, textLimit, textTypes, validName, type DriveFile } from "../../shared/drive";
+import type { PageProps } from "../platform/Workspace";
+import ServiceNavigation from "../components/ServiceNavigation";
+import ThemeControl from "../components/ThemeControl";
 import { api } from "../api";
-import { editable, editorUrl, hasOfficeEngine, putFile, readFile } from "../drive/files";
-import { openEngine, type Engine } from "./engine";
+import { downloadUrl, editable, editorUrl, hasOfficeEngine, putFile, readFile } from "../drive/files";
+import type { Engine } from "./engine";
+import { blankFile, checkPackage, outputType, webTypes } from "./formats";
+import "./editor.css";
 
-const initialNames: Record<string, string> = { txt: "Untitled note", odt: "Untitled document", ods: "Untitled spreadsheet", odp: "Untitled presentation" };
+const WebEditor = lazy(() => import("./WebEditor"));
+const initialNames: Record<string, string> = {
+  txt: "Untitled note", md: "Untitled note", docx: "Untitled document", xlsx: "Untitled spreadsheet", pptx: "Untitled presentation",
+  odt: "Untitled document", ods: "Untitled spreadsheet", odp: "Untitled presentation",
+};
+type SaveMode = "save" | "copy" | "download";
+class EditorBoundary extends Component<{ children: ReactNode; onFailed(message: string): void }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch() { this.props.onFailed("The editor stopped. You can reopen the last saved version or download it."); }
+  render() { return this.state.failed ? null : this.props.children; }
+}
 
-export default function OfficeEditor({ session, sessionError }: PageProps) {
+export default function OfficeEditor({ sessionError }: PageProps) {
   const [params] = useState(() => new URLSearchParams(window.location.search));
+  const desktop = params.get("desktop") === "1";
   const [file, setFile] = useState<DriveFile>();
+  const [source, setSource] = useState<File>();
   const [name, setName] = useState("");
   const [text, setText] = useState("");
-  const [status, setStatus] = useState("Loading file…");
+  const [status, setStatus] = useState("Opening file…");
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState("");
   const [error, setError] = useState("");
-  const [dirty, setDirty] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [edited, setEdited] = useState(false);
+  const [downloadOnly, setDownloadOnly] = useState(false);
+  const [renamed, setRenamed] = useState(false);
+  const [auto, setAuto] = useState(!desktop && !params.has("id") && params.has("new"));
+  const lastInput = useRef(0);
   const canvas = useRef<HTMLCanvasElement>(null);
   const engine = useRef<Engine>(undefined);
-  const suffix = file && extension(file.name);
-  const plain = suffix && textTypes.includes(suffix);
-  const locked = busy || !ready;
+  const commands = useRef<ViewerController | null>(null);
+  const saving = useRef(false);
+  const mode = useRef<SaveMode>("save");
+  const revision = useRef(0);
+  const ext = file ? extension(file.name) : "";
+  const plain = ext === "txt" || (ext === "md" && !params.has("visual")) || (ext === "csv" && params.has("source"));
+  const suffix = desktop || plain ? ext : outputType(ext);
+  const conversion = ext !== suffix;
+  const dirty = edited || renamed || downloadOnly;
+  const locked = busy || !ready || !!failed;
+  const loaded = useCallback(() => {
+    setReady(true);
+    setStatus(params.has("id") ? "Saved to Drive" : "New file");
+  }, [params]);
+  const fail = useCallback((message: string) => {
+    setReady(false);
+    setFailed(message);
+    setStatus("File unavailable");
+  }, []);
+  function rename(value: string) {
+    revision.current++;
+    setName(value);
+    setRenamed(true);
+  }
 
   useEffect(() => {
+    document.title = "Flare Office · Editor";
     const controller = new AbortController();
     const { signal } = controller;
     async function load() {
@@ -36,14 +82,21 @@ export default function OfficeEditor({ session, sessionError }: PageProps) {
       } else if (!id && Object.hasOwn(initialNames, type)) {
         item = { id: crypto.randomUUID(), name: `${initialNames[type]}.${type}`, version: 0, size: 0, modified: 0, starred: false, trashed: false };
       } else throw new Error("Choose a file in Drive or create a new document.");
-      if (signal.aborted) return;
-      if (!editable(item)) throw new Error("This file cannot be opened here. Text notes must be UTF-8 and at most 1 MiB.");
+      signal.throwIfAborted();
       setFile(item);
       const ext = extension(item.name);
       setName(item.name.slice(0, -ext.length - 1));
+      if (!editable(item)) throw new Error("Unsupported format or size. Text files must be UTF-8 and at most 1 MiB.");
       const bytes = id ? await readFile(item, signal) : undefined;
       signal.throwIfAborted();
-      if (textTypes.includes(ext)) {
+      if (bytes) checkPackage(bytes, ext);
+      if (desktop) {
+        if (!hasOfficeEngine || !desktopTypes.includes(ext)) throw new Error("Desktop LibreOffice is unavailable for this file.");
+        const { openEngine } = await import("./engine");
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        signal.throwIfAborted();
+        engine.current = await openEngine(canvas.current!, ext, bytes, signal, setStatus, fail);
+      } else if (textTypes.includes(ext) && !(ext === "md" && params.has("visual")) && !(ext === "csv" && !params.has("source"))) {
         if (bytes) {
           let value;
           try { value = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
@@ -52,25 +105,28 @@ export default function OfficeEditor({ session, sessionError }: PageProps) {
           setText(value);
         }
       } else {
-        // Let React lay out the canvas before Qt reads its dimensions.
-        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-        signal.throwIfAborted();
-        engine.current = await openEngine(canvas.current!, ext, bytes, signal, setStatus);
+        const format = outputType(ext);
+        const filename = bytes ? item.name : `${initialNames[type]}.${format}`;
+        setSource(new File([bytes ?? blankFile(format)], filename));
+        return;
       }
-      if (!signal.aborted) {
-        setReady(true);
-        setStatus(id ? "Saved to Drive" : "New file · Save to keep it");
-      }
+      if (!signal.aborted) loaded();
     }
-    load().catch((err) => { if (!signal.aborted) { setError(err.message); setStatus(""); } });
-    return () => controller.abort();
-  }, [params]);
+    const timer = window.setTimeout(() => {
+      controller.abort();
+      fail("Opening took too long. Check your connection or try a smaller file.");
+    }, desktop ? 90000 : 30000);
+    load().catch((err) => { if (!signal.aborted) fail(err.message || "File unavailable."); })
+      .finally(() => window.clearTimeout(timer));
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [params, desktop, loaded, fail]);
 
   useEffect(() => {
-    // Qt is initialized while hidden. Focus only after React shows its canvas.
-    if (ready && !plain) canvas.current?.focus();
-  }, [ready, plain]);
-
+    if (!source || failed || ready) return;
+    const timer = window.setTimeout(() => fail("The editor couldn’t finish opening this file. Try a smaller file or download the original."), 30000);
+    return () => clearTimeout(timer);
+  }, [source, failed, ready, fail]);
+  useEffect(() => { if (ready && desktop) canvas.current?.focus(); }, [ready, desktop]);
   useEffect(() => {
     if (!dirty && !busy) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
@@ -78,14 +134,21 @@ export default function OfficeEditor({ session, sessionError }: PageProps) {
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty, busy]);
 
-  async function save(mode: "save" | "copy" | "download") {
-    if (!file || locked) return;
-    const title = `${name.trim()}${mode === "copy" ? " (copy)" : ""}.${suffix}`;
-    if (!name.trim() || !validName(title)) return setError("Enter a shorter file name without slashes.");
-    setBusy(true); setError("");
+  // A converted file always gets a new ID. Only the new copy is edited on
+  // subsequent saves. Keep the mounted viewer and its undo history intact.
+  async function persist(blob: Blob, suggested?: string) {
+    if (!file || !ready || failed || saving.current) throw new Error("Wait for the file to finish opening or saving.");
+    const action = mode.current;
+    const title = `${name.trim()}${action === "copy" ? " (copy)" : ""}.${suffix}`;
+    saving.current = true;
+    const before = revision.current;
+    setBusy(true);
+    setError("");
     try {
-      const blob = plain ? new Blob([text]) : await engine.current!.exportFile();
-      if (mode === "download") {
+      if (!name.trim() || !validName(title)) throw new Error("Enter a shorter file name without slashes.");
+      if (suggested && extension(suggested) !== suffix) throw new Error("The exported format didn’t match the file. Save was cancelled.");
+      if (webTypes.includes(suffix) || desktop) checkPackage(await blob.arrayBuffer(), suffix);
+      if (action === "download") {
         const link = document.createElement("a");
         link.href = URL.createObjectURL(blob);
         link.download = title;
@@ -93,53 +156,138 @@ export default function OfficeEditor({ session, sessionError }: PageProps) {
         window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
         return;
       }
-      if (plain && blob.size > textLimit) throw new Error("Text files can be up to 1 MiB. Download a copy to keep your work.");
-      const saved = await putFile(mode === "copy" ? crypto.randomUUID() : file.id, title, mode === "copy" ? 0 : file.version, blob);
+      if (textTypes.includes(suffix) && blob.size > textLimit) throw new Error("Text files can be up to 1 MiB. Download a copy to keep your work.");
+      const copy = conversion || action === "copy";
+      const saved = await putFile(copy ? crypto.randomUUID() : file.id, title, copy ? 0 : file.version, blob);
       setFile(saved);
-      setName(saved.name.slice(0, -extension(saved.name).length - 1));
-      history.replaceState(null, "", editorUrl(saved));
-      setDirty(false);
-      setStatus(mode === "copy" ? "Editing the saved copy" : "Saved to Drive");
-    } catch (err) { setError((err as Error).message); }
-    finally { setBusy(false); }
+      setDownloadOnly(false);
+      if (revision.current === before) {
+        setName(saved.name.slice(0, -suffix.length - 1));
+        setRenamed(false);
+        if (!source) setEdited(false);
+      }
+      const option = desktop ? "&desktop=1" : plain && suffix === "csv" ? "&source=1" : !plain && suffix === "md" ? "&visual=1" : "";
+      history.replaceState(null, "", editorUrl(saved) + option);
+      setStatus(copy ? "Editing the saved copy" : "Saved to Drive");
+    } catch (err) {
+      setError((err as Error).message);
+      setAuto(false);
+      throw err;
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
+  }
+  async function save(action: SaveMode) {
+    if (locked || saving.current || commands.current?.snapshot().saving) return;
+    mode.current = action;
+    setBusy(true);
+    setError("");
+    try {
+      if (source) {
+        if (!commands.current) throw new Error("The document is still opening.");
+        // This flushes pending cell, text and slide edits before serializing.
+        await commands.current.save();
+      } else await persist(plain ? new Blob([text]) : await engine.current!.exportFile());
+    } catch (err) { setError((err as Error).message); setAuto(false); }
+    finally { mode.current = "save"; setBusy(false); }
   }
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-        event.preventDefault(); event.stopImmediatePropagation();
+        event.preventDefault();
+        event.stopImmediatePropagation();
         void save("save");
       }
     }
     window.addEventListener("keydown", shortcut, true);
     return () => window.removeEventListener("keydown", shortcut, true);
   });
-  return <Workspace service="office" session={session} sessionError={sessionError} className="office-editing"
-    primary={{ label: "Save to Drive", icon: Save, run: () => void save("save"), disabled: locked }}
-    sidebar={(close) => <nav aria-label="Editor actions">
-      <a className="nav-item" href="/office"><ArrowLeft size={17} />All documents</a>
-      <button className="nav-item" disabled={locked} onClick={() => { close(); void save("copy"); }}><Copy size={17} />Save a copy</button>
-      <button className="nav-item" disabled={locked} onClick={() => { close(); void save("download"); }}><Download size={17} />Download</button>
-      {!plain && file && <p className="sidebar-note">Use Save to Drive or Ctrl+S to keep changes. The editor’s File menu works only in browser memory.</p>}
-    </nav>}>
-    <div className="editor-toolbar">
-      <label className="editor-name">
-        <input aria-label="File name" disabled={locked} value={name} maxLength={nameLimit - 1 - (suffix?.length ?? 0)}
-          onChange={(e) => { setName(e.target.value); setDirty(true); }} />
-        {suffix && <span>.{suffix}</span>}
-      </label>
-      <span role="status">{busy ? "Working…" : dirty ? "Unsaved changes" : status}</span>
-    </div>
-    {error && <div className="error-banner" role="alert">{error}
-      {ready ? <button className="quiet-button" disabled={busy} onClick={() => void save("copy")}>Save as copy</button> : <a href="/office">Back to Office</a>}
-    </div>}
-    <div className="workspace-panel editor-sheet">
-      {!ready && !error && <div className="engine-loading"><LoaderCircle className="spin" size={26} />{status}</div>}
-      {plain && ready && <textarea aria-label="Document text" readOnly={busy} placeholder="Start writing…" value={text}
-        onChange={(e) => { setText(e.target.value); setDirty(true); }} />}
-      {hasOfficeEngine && !plain && <canvas id="qtcanvas" aria-label="Office document" ref={canvas} contentEditable tabIndex={0}
-        style={{ visibility: ready ? "visible" : "hidden" }} inert={busy}
-        onPointerDownCapture={() => setDirty(true)} onKeyDownCapture={() => setDirty(true)} onPasteCapture={() => setDirty(true)}
-        onContextMenu={(e) => e.preventDefault()} />}
-    </div>
-  </Workspace>;
+  useEffect(() => {
+    if (!dirty || !auto || locked || error || sessionError || !name.trim() || conversion) return;
+    function whenIdle() {
+      const remaining = 3000 - (performance.now() - lastInput.current);
+      if (remaining > 0) timer = window.setTimeout(whenIdle, remaining);
+      else void save("save");
+    }
+    let timer = window.setTimeout(whenIdle, 3000);
+    return () => window.clearTimeout(timer);
+  }, [dirty, auto, locked, error, sessionError, name, text, conversion, file]);
+
+  const classic = hasOfficeEngine && desktopTypes.includes(ext);
+  const classicLink = file?.version ? `${editorUrl(file)}&desktop=1` : `/office/edit?new=${ext}&desktop=1`;
+  const webLink = file?.version ? editorUrl(file) : `/office/edit?new=${outputType(ext)}`;
+  const loading = <div className="engine-loading"><LoaderCircle className="spin" size={23} />{status}</div>;
+  return <div className={`office-editor${focused ? " focus-mode" : ""}`}>
+    {!focused && <ServiceNavigation current="office" />}
+    <main className="editing-area">
+      <header className="office-header">
+        <a className="icon-button" href="/office" aria-label="All documents" title="Back to Office"><ArrowLeft size={20} /></a>
+        <label className="editor-name">
+          <input aria-label="File name" disabled={locked} value={name} maxLength={nameLimit - 1 - suffix.length}
+            onChange={(e) => rename(e.target.value)} />
+          {suffix && <span>.{suffix}</span>}
+        </label>
+        <span role="status" className="edit-status">{!locked && !dirty && !!file?.version && !conversion && <CloudCheck size={16} />}
+          {busy ? "Saving…" : failed ? "File unavailable" : dirty ? "Unsaved changes" : conversion && ready ? "Editing a copy" : status}
+        </span>
+        {!desktop && !conversion && <label className="autosave"><input type="checkbox" disabled={locked} checked={auto}
+          onChange={(event) => setAuto(event.target.checked)} />Autosave</label>}
+        <div className="edit-actions">
+          <button className="icon-button" aria-label="Save a copy" title="Save a copy" disabled={locked} onClick={() => void save("copy")}><Copy size={17} /></button>
+          <button className="icon-button" aria-label="Download" title="Download edits" disabled={locked} onClick={() => void save("download")}><Download size={17} /></button>
+          <button className="icon-button" aria-label="Focus mode" aria-pressed={focused} title="Focus mode" onClick={() => setFocused(!focused)}>
+            {focused ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+          </button>
+          <ThemeControl />
+          <button className="primary-button" aria-label="Save to Drive" disabled={locked} onClick={() => void save("save")}>
+            <Save size={16} />{conversion ? "Save copy" : "Save"}
+          </button>
+        </div>
+      </header>
+      {(error || sessionError) && !failed && <div className="error-banner" role="alert">{error || sessionError}
+        <button className="quiet-button" disabled={locked} onClick={() => void save("copy")}>Save as copy</button>
+      </div>}
+      {file && !failed && (desktop || conversion || ext === "md" || ext === "csv") && <div className="format-note">
+        {desktop ? <>Desktop LibreOffice · Use Save or Ctrl+S to save to Drive. <a href={webLink}>Switch to web editor</a></> :
+          conversion ? <>Saving creates a .{suffix} copy. The .{ext} original stays unchanged.
+            {classic && <a href={classicLink}>Keep .{ext} in LibreOffice (1 GiB RAM)</a>}</> : null}
+        {!!file.version && (ext === "md" || ext === "csv") && <a href={editorUrl(file) + (plain ? "&visual=1" : "&source=1")}>
+          {plain ? ext === "csv" ? "Open as spreadsheet" : "Visual editor" : "Edit source"}</a>}
+      </div>}
+      <section className="editor-sheet" aria-label="Editor" onInputCapture={() => { lastInput.current = performance.now(); }}
+        onKeyDownCapture={() => { lastInput.current = performance.now(); }}>
+        {failed ? <div className="editor-recovery">
+          <FileWarning size={32} /><h2>Couldn’t open this file</h2>
+          <p role="alert">{failed}</p>
+          <div>
+            <button className="primary-button" onClick={() => window.location.reload()}>Try again</button>
+            {!!file?.version && <a className="secondary-button" href={downloadUrl(file)} download={file.name}>Download original</a>}
+            {desktop && <a className="secondary-button" href={webLink}>Use web editor</a>}
+            {file?.version && !plain && textTypes.includes(ext) ? <a className="secondary-button" href={`${editorUrl(file)}&source=1`}>Edit source</a> : null}
+            <a className="quiet-button" href="/office">Back to Office</a>
+          </div>
+        </div> : <>
+          {!source && !ready && loading}
+          {plain && ready && <textarea autoFocus aria-label="Document text" placeholder="Start writing…" value={text}
+            onChange={(e) => { revision.current++; setText(e.target.value); setEdited(true); }} />}
+          {source && <EditorBoundary onFailed={fail}><Suspense fallback={loading}>
+            <WebEditor source={source} commands={commands} onReady={loaded} onFailed={fail} onRename={rename} onSave={persist}
+              onDirty={(value) => {
+                // The viewer counts its export as a save. Downloading a file
+                // must leave autosave and the unsaved-edit warning active.
+                if (!value && mode.current === "download") setDownloadOnly(true);
+                setEdited(value);
+              }}
+              onError={(value) => { setAuto(false); setError((previous) => previous || value); }} />
+          </Suspense></EditorBoundary>}
+          {desktop && <canvas id="qtcanvas" aria-label="Office document" ref={canvas} contentEditable tabIndex={0}
+            style={{ visibility: ready ? "visible" : "hidden" }} inert={busy}
+            onPointerDownCapture={() => setEdited(true)} onKeyDownCapture={() => setEdited(true)} onPasteCapture={() => setEdited(true)}
+            onContextMenu={(e) => e.preventDefault()} />}
+        </>}
+      </section>
+      {plain && ready && <footer className="note-count">{text.match(/\S+/g)?.length ?? 0} words · {text.length} characters</footer>}
+    </main>
+  </div>;
 }

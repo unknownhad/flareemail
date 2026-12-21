@@ -131,13 +131,13 @@ export function renderEmailContent(
   container.appendChild(fragment);
   const clean = container.innerHTML.replaceAll("data-flare-image-url=", "src=");
   const dark = theme === "dark";
-  const text = dark ? "#e0ede5" : "#293b36";
-  const surface = dark ? "#192923" : "#ffffff";
-  const muted = dark ? "#a5bdae" : "#647c6d";
+  const text = dark ? "#f0f4fc" : "#17223b";
+  const surface = dark ? "#1b2334" : "#ffffff";
+  const muted = dark ? "#b3c1d8" : "#516079";
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:${remoteAllowed ? " https:" : ""}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><style>
     *{box-sizing:border-box}body{font:16px/1.75 system-ui,sans-serif;color:${text};background:${surface};color-scheme:${theme};padding:12px;overflow-wrap:anywhere}
     img{display:block;max-width:100%;height:auto}table{width:100%!important;max-width:100%;table-layout:fixed;border-collapse:collapse}td,th{overflow-wrap:anywhere;vertical-align:top}pre{white-space:pre-wrap;overflow-wrap:anywhere}
-    .image-placeholder{display:block;max-width:100%;padding:8px 10px;margin:8px 0;border:1px solid ${dark ? "#3a5043" : "#dfe8dc"};border-radius:5px;color:${muted};font-size:12px}
+    .image-placeholder{display:block;max-width:100%;padding:8px 10px;margin:8px 0;border:1px solid ${dark ? "#354157" : "#dfe5ef"};border-radius:5px;color:${muted};font-size:12px}
     ${dark ? "body *{color:inherit!important;background-color:transparent!important}" : ""}
     </style></head><body>${clean}</body></html>`;
   return { html, inline: [...inline.values()], remoteImages, blockedTrackers };

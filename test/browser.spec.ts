@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { inflateRawSync } from "node:zlib";
+import { strFromU8, unzipSync } from "fflate";
 import type { DriveFile } from "../shared/drive";
 import type { Draft, FullMessage } from "../src/types";
 import type { CalendarEvent } from "../shared/calendar";
@@ -315,6 +316,10 @@ test("Flare Calls prepares an Orange Meets link, email and calendar event withou
   await editor.getByRole("button", { name: "Save event" }).click();
   const upcoming = page.getByRole("region", { name: "Upcoming calls" });
   await expect(upcoming.getByRole("link", { name: "Join call" })).toHaveAttribute("href", link);
+  await upcoming.getByRole("button", { name: "Email link for Studio call" }).click();
+  await expect(page.getByLabel("Subject", { exact: true })).toHaveValue("Studio call");
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue(new RegExp(link));
+  await page.getByRole("button", { name: "Save draft and close" }).click();
   await upcoming.getByRole("link", { name: /Studio call/ }).click();
   await expect(page.getByRole("link", { name: /Join call/ })).toHaveAttribute("href", link);
   expect(state.sends).toHaveLength(0);
@@ -351,12 +356,61 @@ test("Flare Drive uploads, filters, renames, restores and confirms permanent del
   expect(state.errors).toEqual([]);
 });
 
+test("Mail saves an attachment to private Drive, opens it and attaches a copy for review", async ({ page }) => {
+  const state = await fixtures(page);
+  const body = Buffer.from("Private project notes");
+  state.full.attachments[0].size = body.length;
+  await page.route("**/attachments/test-attachment-01", (route) => route.fulfill({ body, contentType: "application/octet-stream" }));
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open Browser test: your private inbox" }).click();
+  await page.getByRole("button", { name: "Save test-notes.txt to Drive" }).click();
+  await page.getByRole("link", { name: "Open in Office" }).click();
+  await expect(page.getByLabel("Document text")).toHaveValue(body.toString());
+  await page.getByRole("link", { name: "Flare Drive" }).click();
+  await page.getByLabel("Sort files").selectOption("size");
+  await page.getByLabel("Filter by file type").selectOption("notes");
+  await page.getByRole("button", { name: "Email test-notes.txt" }).click();
+  await expect(page.getByRole("dialog")).toContainText("test-notes.txt");
+  expect(state.network.some((url) => url.includes("sort=size&kind=notes"))).toBe(true);
+  expect([...state.files.values()][0].body).toEqual(body);
+  expect(state.files.size).toBe(1);
+  expect(state.sends).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
+test("Compose can find and attach Drive files without sending or changing the draft on a phone", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/drive");
+  await page.getByLabel("Choose files").setInputFiles({ name: "Plan.txt", buffer: Buffer.from("Plan"), mimeType: "text/plain" });
+  await expect(page.getByRole("link", { name: "Plan.txt", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Mail", exact: true }).click();
+  await page.getByRole("button", { name: "Compose", exact: true }).click();
+  await page.getByLabel("Subject", { exact: true }).fill("Planning notes");
+  const choose = page.getByRole("button", { name: "Attach from Drive" });
+  await choose.click();
+  const picker = page.getByRole("dialog", { name: "Attach from Drive" });
+  await picker.getByLabel("Search Drive").fill("no match");
+  await expect(picker.getByText("No files found.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(picker).toHaveCount(0);
+  await choose.click();
+  await picker.getByRole("button", { name: /Plan\.txt/ }).click();
+  await expect(page.getByRole("button", { name: "Remove Plan.txt" })).toBeVisible();
+  await expect(page.getByLabel("Subject", { exact: true })).toHaveValue("Planning notes");
+  await expect(page.getByRole("button", { name: "Discard draft" })).toBeInViewport({ ratio: 1 });
+  expect(state.sends).toEqual([]);
+  expect(state.saved).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
 test("Flare Office round-trips a text document through Drive and preserves conflicting edits", async ({ page }) => {
   const state = await fixtures(page);
   await page.goto("/office");
   await page.getByRole("link", { name: /Text note/ }).click();
   const text = page.getByLabel("Document text");
   await text.fill("First version\nSecond line");
+  await expect(text).toHaveValue("First version\nSecond line");
   await page.getByLabel("File name").fill("Planning");
   await page.keyboard.press("Control+s");
   await expect(page.getByRole("status")).toHaveText("Saved to Drive");
@@ -374,6 +428,181 @@ test("Flare Office round-trips a text document through Drive and preserves confl
   expect(original.body.toString()).toBe("First version\nSecond line");
   expect(state.files.size).toBe(2);
   expect(state.network.some((url) => url.includes("/api/messages") || url.includes("/office-engine/"))).toBe(false);
+  expect(state.errors).toEqual([]);
+});
+
+for (const [type, part] of [["docx", "word/document.xml"], ["xlsx", "xl/worksheets/sheet1.xml"], ["pptx", "ppt/slides/slide1.xml"]]) {
+  test(`Web Office edits a real ${type} in a worker and saves it twice without WASM`, async ({ page }) => {
+    const state = await fixtures(page);
+    await page.goto(`/office/edit?new=${type}`);
+    const save = page.getByRole("button", { name: "Save to Drive" });
+    await expect(save).toBeEnabled({ timeout: 15000 });
+    await page.getByLabel("Autosave").uncheck();
+    await page.getByLabel("File name").fill("Studio");
+    if (type === "docx") {
+      await page.locator(".de-page [data-pa]").first().click();
+    } else if (type === "xlsx") {
+      await page.locator(".de-fx-input").click();
+    } else {
+      await page.locator(".de-slide-frame [data-sid]").first().click();
+    }
+    await page.keyboard.type("Studio review", { delay: 25 });
+    if (type === "xlsx") {
+      await expect(page.locator(".de-fx-input")).toHaveValue("Studio review");
+      await page.keyboard.press("Enter");
+    }
+    await save.click();
+    const status = page.locator(".edit-status");
+    await expect(status).toHaveText("Saved to Drive");
+    const item = [...state.files.values()][0];
+    expect(item.file.name).toBe(`Studio.${type}`);
+    const xml = (bytes: Buffer) => {
+      const parts = unzipSync(bytes);
+      return strFromU8(parts[part]) + (parts["xl/sharedStrings.xml"] ? strFromU8(parts["xl/sharedStrings.xml"]) : "");
+    };
+    expect(xml(item.body)).toContain("Studio review");
+    await page.reload();
+    await expect(save).toBeEnabled();
+    await expect(page.locator(".de-main")).toContainText("Studio review");
+    await save.click();
+    await expect.poll(() => state.files.get(item.file.id)?.file.version).toBe(2);
+    expect(xml(state.files.get(item.file.id)!.body)).toContain("Studio review");
+    expect(state.network.some((url) => url.includes("/office-engine/soffice"))).toBe(false);
+    expect(state.errors).toEqual([]);
+  });
+}
+
+test("Web Office autosaves after typing, keeps edits after download and recovers from a conflict", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.goto("/office/edit?new=docx");
+  const save = page.getByRole("button", { name: "Save to Drive" });
+  await expect(save).toBeEnabled({ timeout: 15000 });
+  await page.getByRole("button", { name: "Focus mode" }).click();
+  await expect(page.locator(".app-switcher")).toHaveCount(0);
+  await page.locator(".de-page [data-pa]").first().click();
+  await page.keyboard.type("Project budget");
+  const status = page.locator(".edit-status");
+  await expect(status).toHaveText("Saved to Drive", { timeout: 8500 });
+  const original = [...state.files.values()][0];
+  const xml = (data: Buffer) => strFromU8(unzipSync(data)["word/document.xml"]);
+  expect(xml(original.body)).toContain("Project budget");
+  await page.getByLabel("Autosave").uncheck();
+  await page.locator(".de-page [data-pa]").first().click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" approved");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download", exact: true }).click();
+  expect(xml(readFileSync(await (await download).path()))).toContain("approved");
+  await expect(status).toHaveText("Unsaved changes");
+  expect(original.file.version).toBe(1);
+  original.file.version++;
+  await save.click();
+  await expect(page.locator(".error-banner")).toContainText("This file changed");
+  await page.getByRole("button", { name: "Save as copy" }).click();
+  await expect(status).toHaveText("Editing the saved copy");
+  expect(state.files.size).toBe(2);
+  expect(xml(original.body)).not.toContain("approved");
+  expect(xml([...state.files.values()][1].body)).toContain("approved");
+  expect(state.errors).toEqual([]);
+});
+
+test("Web Office preserves a later edit while an earlier save is in flight", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.goto("/office/edit?new=txt");
+  await page.getByLabel("Autosave").uncheck();
+  const text = page.getByLabel("Document text");
+  await text.fill("First text");
+  let allowSave!: () => void;
+  const hold = new Promise<void>((resolve) => { allowSave = resolve; });
+  await page.route("**/api/drive/files/*", async (route) => { await hold; await route.fallback(); }, { times: 1 });
+  await page.keyboard.press("Control+s");
+  await expect(page.locator(".edit-status")).toHaveText("Saving…");
+  await text.fill("Updated draft");
+  allowSave();
+  await expect(page.locator(".edit-status")).toHaveText("Unsaved changes");
+  expect([...state.files.values()][0].body.toString()).toBe("First text");
+  await page.keyboard.press("Control+s");
+  await expect(page.locator(".edit-status")).toHaveText("Saved to Drive");
+  expect([...state.files.values()][0].body.toString()).toBe("Updated draft");
+  expect(state.errors).toEqual([]);
+});
+
+test("Web Office rejects expired saves and keeps a local download available", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.goto("/office/edit?new=txt");
+  await page.getByLabel("Document text").fill("My draft");
+  await page.route("**/api/drive/files/*", (route) => route.fulfill({ status: 401, contentType: "text/html", body: "Sign in" }));
+  await page.getByRole("button", { name: "Save to Drive" }).click();
+  await expect(page.getByRole("alert")).toContainText("session may have expired");
+  await expect(page.getByLabel("Autosave")).not.toBeChecked();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download", exact: true }).click();
+  expect(readFileSync(await (await download).path(), "utf8")).toBe("My draft");
+  expect(state.files.size).toBe(0);
+  expect(state.errors).toEqual([]);
+});
+
+test("Web Office opens uploaded Markdown in both source and visual modes", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.goto("/office");
+  const body = Buffer.from("# Review\n\nPlan for next month\n");
+  await page.getByLabel("Choose files").setInputFiles({ name: "Plan.md", buffer: body, mimeType: "text/markdown" });
+  await expect(page.getByLabel("Document text")).toHaveValue(body.toString());
+  await page.getByRole("link", { name: "Visual editor" }).click();
+  await expect(page.locator(".de-main")).toContainText("Plan for next month");
+  await page.getByRole("button", { name: "Save to Drive" }).click();
+  await expect.poll(() => [...state.files.values()][0].file.version).toBe(2);
+  await page.getByRole("link", { name: "Edit source" }).click();
+  await expect(page.getByLabel("Document text")).toHaveValue(body.toString());
+  expect(state.errors).toEqual([]);
+});
+
+test("Web Office recovers from a stalled file download and never submits the partial file", async ({ page }) => {
+  const state = await fixtures(page);
+  const id = "11111111-1111-4111-8111-111111111111";
+  state.files.set(id, { file: { id, name: "Delay.docx", size: 12, version: 1, modified: 0, starred: false, trashed: false }, body: Buffer.alloc(12) });
+  await page.clock.install();
+  let finish!: () => void;
+  const hold = new Promise<void>((resolve) => { finish = resolve; });
+  await page.route("**/download?version=1", async (route) => { await hold; await route.fallback(); });
+  const started = page.waitForRequest("**/download?version=1");
+  await page.goto(`/office/edit?id=${id}`);
+  await started;
+  await page.clock.fastForward(31000);
+  await expect(page.getByRole("alert")).toContainText("Opening took too long");
+  finish();
+  await expect(page.getByRole("button", { name: "Save to Drive" })).toBeDisabled();
+  await expect(page.getByRole("link", { name: "Download original" })).toBeVisible();
+  expect(state.files.get(id)?.file.version).toBe(1);
+  expect(state.errors).toEqual([]);
+});
+
+test("Web Office keeps broken files downloadable and never saves them as blanks", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.goto("/drive");
+  await page.getByLabel("Choose files").setInputFiles({ name: "Broken.docx", buffer: Buffer.from("PK"), mimeType: "application/octet-stream" });
+  await page.getByRole("link", { name: "Broken.docx", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("isn’t a readable .docx");
+  await expect(page.getByRole("link", { name: "Download original" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save to Drive" })).toBeDisabled();
+  expect([...state.files.values()][0].file.version).toBe(1);
+  expect(state.errors).toEqual([]);
+});
+
+test("Web Office converts CSV into a separate spreadsheet and keeps raw editing available", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.goto("/drive");
+  const body = Buffer.from("Fruit,Quantity\nApples,24\n");
+  await page.getByLabel("Choose files").setInputFiles({ name: "Stock.csv", buffer: body, mimeType: "text/csv" });
+  await page.getByRole("link", { name: "Stock.csv", exact: true }).click();
+  await expect(page.locator(".de-main")).toContainText("Apples");
+  await expect(page.getByRole("link", { name: "Edit source" })).toBeVisible();
+  await page.getByRole("button", { name: "Save to Drive" }).click();
+  await expect(page.locator(".edit-status")).toHaveText("Editing the saved copy");
+  const [original, copy] = [...state.files.values()];
+  expect(original.body).toEqual(body);
+  expect(copy.file.name).toBe("Stock.xlsx");
+  expect(copy.file.id).not.toBe(original.file.id);
   expect(state.errors).toEqual([]);
 });
 
@@ -396,6 +625,48 @@ test("all five app tabs and mobile actions fit at 320px", async ({ page }) => {
   expect(state.errors).toEqual([]);
 });
 
+test("Accent choices persist across the suite and mobile Office keeps the header controls on screen", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Iris accent" }).click();
+  await page.getByRole("link", { name: "Flare Office" }).click();
+  await expect(page.getByRole("button", { name: "Iris accent" })).toHaveAttribute("aria-pressed", "true");
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.locator(".create-docx").click();
+  const save = page.getByRole("button", { name: "Save to Drive" });
+  await expect(save).toBeEnabled({ timeout: 15000 });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  await expect(save).toHaveCSS("background-color", "rgb(102, 66, 197)");
+  await expect(page.getByLabel("File name")).toBeInViewport({ ratio: 1 });
+  await expect(page.locator(".de-page [data-pa]").first()).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+  expect(state.errors).toEqual([]);
+});
+
+test("Phone document editing starts at actual size and keeps the caret in view across a wide line", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/office/edit?new=docx");
+  await expect(page.getByRole("button", { name: "Save to Drive" })).toBeEnabled({ timeout: 15000 });
+  await expect(page.locator(".de-zoom")).toContainText("100%");
+  await expect(page.locator(".de-pages")).toBeFocused();
+  const text = "This document is ready for a review on a small screen.";
+  await page.keyboard.type(text);
+  const caretX = () => page.evaluate(() => getSelection()?.getRangeAt(0).getBoundingClientRect().left);
+  await expect.poll(caretX).toBeLessThan(320);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Next line");
+  await expect.poll(caretX).toBeGreaterThan(0);
+  await page.keyboard.press("Control+s");
+  await expect(page.locator(".edit-status")).toHaveText("Saved to Drive");
+  await page.locator(".de-zoom span").click();
+  await expect(page.locator(".de-zoom")).toContainText("Fit");
+  await page.reload();
+  await expect(page.locator(".de-main")).toContainText(text);
+  await expect(page.locator(".de-main")).toContainText("Next line");
+  expect(state.errors).toEqual([]);
+});
+
 if (existsSync(".wrangler/flare-office-v1")) {
   // Inspect only the generated test document. Check actual edits, not just
   // a successful ZIP export or the presence of an empty content.xml entry.
@@ -410,7 +681,7 @@ if (existsSync(".wrangler/flare-office-v1")) {
     test(`LibreOffice WASM creates, saves and reopens a real ${type} file`, async ({ page }) => {
       test.setTimeout(120000);
       const state = await fixtures(page);
-      await page.goto(`/office/edit?new=${type}`);
+      await page.goto(`/office/edit?new=${type}&desktop=1`);
       const save = page.getByRole("button", { name: "Save to Drive" });
       await expect(save).toBeEnabled({ timeout: 45000 });
       await expect(page.locator("#qtcanvas")).toBeFocused();
@@ -439,6 +710,34 @@ if (existsSync(".wrangler/flare-office-v1")) {
 
 test.describe("Flare Calendar", () => {
   test.use({ timezoneId: "America/New_York", locale: "en-US" });
+
+  test("weekly slots follow local time, skip the missing hour and export only the displayed week", async ({ page }) => {
+    const state = await fixtures(page);
+    await page.goto("/calendar#2026-03-06");
+    await page.getByRole("button", { name: "Week", exact: true }).click();
+    const week = page.getByRole("region", { name: "Weekly calendar" });
+    await expect(week.getByRole("button", { name: "Add event Sunday, March 8 at 02:00" })).toHaveCount(0);
+    await week.getByRole("button", { name: "Add event Sunday, March 8 at 10:00" }).click();
+    const editor = page.getByRole("dialog");
+    await expect(editor.getByLabel("Start date")).toHaveValue("2026-03-08");
+    await expect(editor.getByLabel("Start time")).toHaveValue("10:00");
+    await editor.getByLabel("Title").fill("Catch up");
+    await editor.getByRole("button", { name: "Save event" }).click();
+    await expect(week.getByRole("button", { name: /Catch up/ })).toBeVisible();
+    const download = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Export week (.ics)" }).click();
+    const ical = readFileSync(await (await download).path(), "utf8");
+    expect(ical).toContain("DTSTART:20260308T140000Z\r\n");
+    expect(ical).toContain("SUMMARY:Catch up\r\n");
+    await page.getByRole("button", { name: "Next week" }).click();
+    await expect(week.getByRole("button", { name: /Catch up/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Export week (.ics)" })).toBeDisabled();
+    await page.setViewportSize({ width: 320, height: 720 });
+    await page.getByRole("button", { name: "Previous week" }).click();
+    await expect(week.getByRole("button", { name: /Catch up/ })).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+    expect(state.errors).toEqual([]);
+  });
 
   test("month, day and agenda support timed events, reloads, editing and confirmed deletion", async ({ page }) => {
     await page.clock.setFixedTime(new Date("2026-03-06T14:15:00Z"));
@@ -550,7 +849,7 @@ test.describe("Flare Calendar", () => {
     expect(await overflow()).toBe(false);
     await page.locator(".calendar-add").click();
     const editor = page.getByRole("dialog");
-    await expect(editor).toHaveCSS("background-color", "rgb(25, 41, 35)");
+    await expect(editor).toHaveCSS("background-color", "rgb(27, 35, 52)");
     expect(await editor.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(false);
     await editor.getByLabel("Title").fill("Meeting".repeat(23));
     await editor.getByRole("button", { name: "Save event" }).click();
@@ -734,11 +1033,11 @@ test("Flaremail branding and dark theme persist without storing mailbox data", a
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await page.getByRole("combobox", { name: "Color theme" }).selectOption("dark");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await expect(page.locator(".mail-layout")).toHaveCSS("background-color", "rgb(25, 41, 35)");
+  await expect(page.locator(".mail-layout")).toHaveCSS("background-color", "rgb(27, 35, 52)");
   await page.getByRole("button", { name: "Open Browser test: your private inbox" }).click();
   await expect(page.getByRole("button", { name: "Plain text", exact: true })).toBeVisible();
   const frame = page.frameLocator('iframe[title="Isolated email content"]');
-  await expect(frame.locator("body")).toHaveCSS("background-color", "rgb(25, 41, 35)");
+  await expect(frame.locator("body")).toHaveCSS("background-color", "rgb(27, 35, 52)");
   await expect(frame.getByText("Safe content", { exact: true })).toBeVisible();
   await expect(frame.locator("script,img[src^='https:'],a[href],form,input")).toHaveCount(0);
   await page.screenshot({ path: "test-results/mailbox-dark.png", fullPage: true });
@@ -802,11 +1101,11 @@ test("dark theme and actions fit mobile reading, compose and spam rules", async 
   await page.goto("/");
   await page.getByRole("combobox", { name: "Color theme" }).selectOption("dark");
   await page.getByRole("button", { name: "More actions for Browser test: your private inbox" }).click();
-  await expect(page.getByRole("menu")).toHaveCSS("background-color", "rgb(25, 41, 35)");
+  await expect(page.getByRole("menu")).toHaveCSS("background-color", "rgb(27, 35, 52)");
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Open navigation" }).click();
   await page.getByRole("button", { name: "Spam rules", exact: true }).click();
-  await expect(page.getByRole("dialog")).toHaveCSS("background-color", "rgb(25, 41, 35)");
+  await expect(page.getByRole("dialog")).toHaveCSS("background-color", "rgb(27, 35, 52)");
   expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
   await page.getByRole("button", { name: "Close spam rules" }).click();
   await page.getByRole("button", { name: "Open navigation" }).click();
@@ -877,8 +1176,8 @@ test("message filters combine, leave counts intact and keep a just-opened messag
     await expect(rows).toHaveCount(3);
     const styles = await rows.evaluateAll((rows) => {
       const luminance = (color: string) => {
-        const [r, g, b] = color.match(/\d+/g)!.map((channel) => {
-          const value = Number(channel) / 255;
+        const [r, g, b] = color.match(/[\d.]+/g)!.map((channel) => {
+          const value = Number(channel) / (color.startsWith("color(srgb") ? 1 : 255);
           return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
         });
         return 0.2126 * r + 0.7152 * g + 0.0722 * b;

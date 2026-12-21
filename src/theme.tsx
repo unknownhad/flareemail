@@ -3,12 +3,24 @@ import { createContext, useContext, useEffect, useLayoutEffect, useState, type R
 type ThemePreference = "system" | "light" | "dark";
 type Theme = "light" | "dark";
 const STORAGE_KEY = "flaremail.theme";
+const ACCENT_KEY = "flaremail.accent";
+export const accents = ["Cobalt", "Iris", "Berry", "Ember", "Ocean"] as const;
+type Accent = typeof accents[number];
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 const ThemeContext = createContext<{
   preference: ThemePreference;
   theme: Theme;
+  accent: Accent;
+  setAccent(value: Accent): void;
   setPreference(value: ThemePreference): void;
 } | undefined>(undefined);
+
+function readAccent(): Accent {
+  try {
+    const saved = localStorage.getItem(ACCENT_KEY);
+    return accents.find((value) => value === saved) ?? accents[0];
+  } catch { return accents[0]; }
+}
 
 function readPreference(): ThemePreference {
   try {
@@ -20,25 +32,29 @@ function readPreference(): ThemePreference {
 
 function applyTheme(theme: Theme) {
   document.documentElement.dataset.theme = theme;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#111d19" : "#116d65");
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#101521" : "#f7f9fd");
 }
 
 // Apply before React renders to avoid flashing the light palette on reload.
 export function initializeTheme() {
   const preference = readPreference();
+  document.documentElement.dataset.accent = readAccent();
   applyTheme(preference === "system" ? (matchMedia(DARK_QUERY).matches ? "dark" : "light") : preference);
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [preference, setValue] = useState<ThemePreference>(readPreference);
+  const [accent, setColor] = useState<Accent>(readAccent);
   const [systemDark, setSystemDark] = useState(() => matchMedia(DARK_QUERY).matches);
   const theme = preference === "system" ? (systemDark ? "dark" : "light") : preference;
   useLayoutEffect(() => applyTheme(theme), [theme]);
+  useLayoutEffect(() => { document.documentElement.dataset.accent = accent; }, [accent]);
   useEffect(() => {
     const media = matchMedia(DARK_QUERY);
     const changed = () => setSystemDark(media.matches);
     const stored = (event: StorageEvent) => {
       if (event.key === STORAGE_KEY || event.key === null) setValue(readPreference());
+      if (event.key === ACCENT_KEY || event.key === null) setColor(readAccent());
     };
     changed();
     media.addEventListener("change", changed);
@@ -55,7 +71,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     try { localStorage.setItem(STORAGE_KEY, value); } catch { /* Remain usable without persistence. */ }
   }
 
-  return <ThemeContext.Provider value={{ preference, theme, setPreference }}>{children}</ThemeContext.Provider>;
+  function setAccent(value: Accent) {
+    setColor(value);
+    try { localStorage.setItem(ACCENT_KEY, value); } catch { /* This tab only. */ }
+  }
+  return <ThemeContext.Provider value={{ preference, theme, setPreference, accent, setAccent }}>{children}</ThemeContext.Provider>;
 }
 
 export function useTheme() {

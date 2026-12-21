@@ -41,7 +41,7 @@ const events = [
   id: `example-event-${index}`, version: 1, title, start, end, allDay: start.length === 10, location, notes,
 }));
 const files = [
-  ["Website refresh.odt", 23805], ["January costs.ods", 34671], ["Studio workshop.odp", 1485291],
+  ["Website refresh.docx", 23805], ["January costs.xlsx", 34671], ["Studio workshop.pptx", 1485291],
   ["Homepage sketch.png", 524310], ["Meeting notes.txt", 2784],
 ].map(([name, size], i) => ({
   id: `example-file-${i}`, name, size, modified: now - i * 86400000, starred: i === 0 || i === 2, version: 1, trashed: false,
@@ -61,6 +61,7 @@ let browser;
 // before Vite's normal development proxy. No private configuration is loaded.
 const app = await createServer({
   root,
+  cacheDir: "node_modules/.vite-mailbox-capture",
   server: { host: "127.0.0.1", port: 0, strictPort: true, open: false },
   plugins: [{
     name: "documentation-no-backend",
@@ -202,6 +203,9 @@ try {
   await page.goto(`${origin}/calendar`);
   await expect(page.locator(".day-schedule .event-item")).toHaveCount(2);
   await capture("mail-04-calendar.png");
+  await page.getByRole("button", { name: "Week", exact: true }).click();
+  await expect(page.locator(".week-view .event-item")).toHaveCount(3);
+  await capture("mail-09-week.png");
   await page.goto(`${origin}/calls`);
   await expect(page.getByRole("link", { name: /Workshop/ })).toBeVisible();
   await capture("mail-05-calls.png");
@@ -211,12 +215,29 @@ try {
   await page.goto(`${origin}/office`);
   await expect(page.locator(".file-name")).toHaveCount(files.length - 1);
   await capture("mail-07-office.png");
+  await page.locator(".create-docx").click();
+  await expect(page.getByRole("button", { name: "Save to Drive" })).toBeEnabled({ timeout: 15000 });
+  await page.getByLabel("Autosave").uncheck();
+  await page.getByLabel("File name").fill("Website refresh");
+  await page.locator(".de-page [data-pa]").first().click();
+  await page.keyboard.press("Control+b");
+  await page.keyboard.type("Studio notes   /   January 20");
+  await page.keyboard.press("Control+b");
+  for (const text of ["", "Website refresh", "", "Sam will review the new homepage with the studio on Thursday.",
+    "Bring the first sketches and a phone to check the mobile layout.", "", "Next steps", "",
+    "1.  Shorten the navigation labels.", "2.  Check the captions on small screens.", "3.  Send the revised sketches to Jordan."]) {
+    await page.keyboard.press("Enter");
+    if (text) await page.keyboard.type(text);
+  }
+  await expect(page.locator(".de-main")).toContainText("revised sketches");
+  await expect(page.locator(".de-status").first()).toHaveText(/\b[1-9]\d+ words/);
+  await capture("mail-10-editor.png");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(origin);
   await expect(page.locator(".mail-message-row")).toHaveCount(messages.length);
   await capture("mail-08-mobile.png");
   expect(errors).toEqual([]);
-  console.log("Captured eight local screenshots using synthetic messages, files and events. External requests, sending and backend access were blocked.");
+  console.log("Captured ten local screenshots using synthetic messages, files and events. External requests, sending and backend access were blocked.");
 } finally {
   await browser?.close();
   await app.close();

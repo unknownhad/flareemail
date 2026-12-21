@@ -15,7 +15,7 @@ src/MailPage.tsx          mailbox state, selection and refresh
 src/calendar/             calendar views, date conversion and shared event editor
 src/calls/                Cloudflare Meet URL handling, scheduling and join UI
 src/drive/                file browser, uploads, downloads and Office launcher
-src/office/               text and WebAssembly editors, export and save
+src/office/               text, web and optional LibreOffice editors, export and save
 public/office-thread.js   UNO bridge for the optional editor
 src/components/           reusable UI components
 src/MessageBody.tsx       mail-specific untrusted-content rendering
@@ -38,7 +38,7 @@ package and resource names and `EMAILFLARE_*` configuration remain unchanged
 for compatibility.
 `src/theme.tsx` owns the light/dark/system preference, startup initialization,
 OS changes and cross-tab synchronization. Browser preferences are
-`flaremail.theme` and `flaremail.compact`. Storage errors must not block access.
+`flaremail.theme`, `flaremail.accent` and `flaremail.compact`. Storage errors must not block access.
 
 `src/themes.css` contains palette tokens and theme overrides. New UI surfaces
 should use these tokens instead of adding unrelated dark-mode logic.
@@ -100,6 +100,9 @@ visible date range and both local midnights as UTC instants, so daylight-saving
 changes can fall inside the range. Queries return overlapping events in pages
 of 200 across at most six weeks. Stable IDs and conditional version checks
 protect retries and prevent stale edits and deletes.
+Week view uses the same range, grouping events by their local start hour.
+The browser exports saved events to iCalendar, preserving exclusive dates
+and UTC instants and folding UTF-8 content lines at 75 octets.
 
 The reader opens the same editor with the message subject as a suggested title.
 Calendar text is displayed as plain text. There is no calendar provider, mail
@@ -124,7 +127,22 @@ the R2 upload and D1 commit, an unreferenced object can remain. Reconcile
 against a consistent D1 snapshot before removing any such bytes. A D1-only
 rollback cannot restore a deleted object.
 
-`/office/edit` is a separate page load for each document. The optional
+Mail copies attachments through the authenticated download and Drive upload
+routes. Compose and Drive both fetch a version-specific copy before attaching
+it to a message. No public object URL is created.
+
+`/office/edit` loads one document per page. The standard build lazy-loads
+[`@p10node/office-engine`](https://github.com/p10node/office-engine) and
+a same-origin module worker for documents, workbooks and presentations.
+`fflate` generates blank Office packages and checks the declared ZIP sizes
+before parsing. These limits help manage memory usage. The
+editor accepts a local File and waits for progressive DOCX parsing to finish
+before enabling save. Each save flushes the editor, checks the output format
+and writes against the last Drive version. Converted documents get a fresh
+ID. Text mode uses a UTF-8 textarea. No document bytes go to an external
+conversion service. Both editors should receive trusted inputs only.
+
+The optional
 [ZetaOffice](https://github.com/allotropia/zetajs/tree/main/examples/web-office)
 build uses a 1 GiB shared memory allocation. Workers have a
 [128 MB isolate limit and 25 MiB per static file](https://developers.cloudflare.com/workers/platform/limits/).
@@ -134,7 +152,7 @@ the gzipped WASM and data across six assets. Vite includes only the named
 assets in prepared builds. The browser reconstructs them in memory on demand.
 No Office binary is linked into the Worker or stored in the public repository.
 
-Only the editor and its `soffice.js` worker receive COOP/COEP and CSP
+Only `/office/edit?desktop=1` and its `soffice.js` worker receive COOP/COEP and CSP
 `wasm-unsafe-eval`. JavaScript `unsafe-eval` stays disabled. The UNO bridge
 uses fixed in-memory paths, disallows macros and suppresses external document
 updates when opening a file. Cross-origin isolation enables threads; the
