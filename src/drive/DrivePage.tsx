@@ -3,7 +3,10 @@ import {
   ArrowLeft, ArrowRight, Download, File as FileFallback, FilePenLine, FileSpreadsheet, FileText, HardDrive, Mail, Pencil,
   Plus, Presentation, RotateCcw, Search, Star, Trash2, Upload, X,
 } from "lucide-react";
-import { documentTypes, driveEndpoint, extension, fileGroups, nameLimit, textTypes, type DriveFile, type DriveView, type FileChange } from "../../shared/drive";
+import {
+  documentTypes, driveEndpoint, driveLimitLabel, extension, fileGroups, nameLimit, singleUploadLimit,
+  textTypes, type DriveFile, type DriveView, type FileChange,
+} from "../../shared/drive";
 import { api, jsonRequest } from "../api";
 import { formatBytes } from "../mailbox";
 import Workspace, { type PageProps } from "../platform/Workspace";
@@ -24,6 +27,21 @@ const templates = [
   { type: "md", label: "Markdown" },
 ];
 const officeAccept = [...documentTypes, ...textTypes].map((type) => `.${type}`).join(",");
+type Transfer = { controller: AbortController; name: string; size: number; uploaded: number; index: number; total: number };
+
+function UploadProgress({ transfer }: { transfer: Transfer }) {
+  const { controller, name, size, uploaded, index, total } = transfer;
+  const finishing = uploaded === size;
+  return <div className="workspace-panel drive-transfer">
+    <div>
+      <strong title={name}>{name}</strong>
+      <span role="status">{finishing ? "Finishing upload…" : `Uploading ${index} of ${total} · ${Math.floor(100 * uploaded / size)}%`}</span>
+    </div>
+    <progress aria-label={`Upload progress for ${name}`} max={size} value={uploaded} />
+    <small>{uploaded ? formatBytes(uploaded) : "0 B"} of {formatBytes(size)}</small>
+    {!finishing && <button className="quiet-button" onClick={() => controller.abort()} aria-label="Cancel upload">Cancel</button>}
+  </div>;
+}
 
 function FileIcon({ name }: { name: string }) {
   const type = extension(name);
@@ -78,6 +96,14 @@ export default function DrivePage({ session, sessionError, refresh, onRefresh, o
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [transfer, setTransfer] = useState<Transfer>();
+  const active = transfer?.controller;
+  useEffect(() => {
+    if (!active) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
+    window.addEventListener("beforeunload", warn);
+    return () => { window.removeEventListener("beforeunload", warn); active.abort(); };
+  }, [active]);
   const [dialog, setDialog] = useState<DriveFile>();
   const input = useRef<HTMLInputElement>(null);
   function navigate(next: DriveView) {
@@ -103,24 +129,42 @@ export default function DrivePage({ session, sessionError, refresh, onRefresh, o
     if (busy || !items.length) return;
     setBusy(true); setError(""); setNotice("");
     let count = 0;
+    let cancelled = false;
+    let downloadOnly = false;
     try {
       for (const item of items) {
-        setNotice(`Uploading ${count + 1} of ${items.length}…`);
         if (office && ![...documentTypes, ...textTypes].includes(extension(item.name))) {
           throw new Error("Use Drive for files outside the supported Office formats.");
         }
-        const stored = await putFile(crypto.randomUUID(), item.name, 0, item);
+        const current = { controller: new AbortController(), name: item.name, size: item.size, index: count + 1, total: items.length };
+        if (item.size > singleUploadLimit) {
+          setNotice("");
+          setTransfer({ ...current, uploaded: 0 });
+        } else setNotice(`Uploading ${count + 1} of ${items.length}…`);
+        const stored = await putFile(crypto.randomUUID(), item.name, 0, item, {
+          signal: current.controller.signal, onProgress: (uploaded) => setTransfer({ ...current, uploaded }),
+        });
+        setTransfer(undefined);
         count++;
+        if (office && !editable(stored)) downloadOnly = true;
         if (office && items.length === 1 && editable(stored)) window.location.assign(editorUrl(stored));
       }
-    } catch (err) { setError(`${items[count].name}: ${(err as Error).message} Upload stopped.`); }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") cancelled = true;
+      else setError(`${items[count].name}: ${(err as Error).message} Upload stopped.`);
+    }
     finally {
+      setTransfer(undefined);
       setBusy(false);
       if (count) {
         if (!office) setView("all");
         setQuery(""); setKind(""); setSort("modified"); setOffset(0); onRefresh();
       }
-      setNotice(count ? `${count} ${count === 1 ? "file" : "files"} uploaded to Drive.` : "");
+      setNotice([
+        cancelled && "Upload cancelled.",
+        count && `${count} ${count === 1 ? "file" : "files"} uploaded to Drive.`,
+        downloadOnly && "Files above the editing limit are available to download.",
+      ].filter(Boolean).join(" "));
     }
   }
   const pick = () => input.current?.click();
@@ -148,7 +192,7 @@ export default function DrivePage({ session, sessionError, refresh, onRefresh, o
         <p>For OpenDocument files. Requires 1 GiB RAM and an 81 MiB download.</p>
         {["odt", "ods", "odp"].map((ext, index) => <a key={ext} href={`/office/edit?new=${ext}&desktop=1`}>New {["Writer", "Calc", "Impress"][index]} file .{ext}</a>)}
       </details>}
-      <p className="sidebar-note">Private files · 16 MiB each<br />Stored in Cloudflare R2
+      <p className="sidebar-note">Private files · {driveLimitLabel} each<br />Stored in Cloudflare R2
         {office && <><br /><a href="/office-notices.txt" target="_blank" rel="noopener noreferrer">Office licenses ↗</a></>}
       </p>
     </>}>
@@ -169,7 +213,7 @@ export default function DrivePage({ session, sessionError, refresh, onRefresh, o
               <span className="template-label"><FileIcon name={`file.${item.type}`} /><strong>{item.label}</strong><small>.{item.type}</small></span>
             </a>)}
         </div>
-        <p className="service-note">Drop a trusted file here to upload and open it. OpenDocument, CSV and older Office files save as new copies.</p>
+        <p className="service-note">Edit trusted documents up to 16 MiB or text files up to 1 MiB. Larger files are saved to Drive for download.</p>
       </>}
       <div className="files-heading">
         <h2>{heading}</h2>
@@ -188,10 +232,11 @@ export default function DrivePage({ session, sessionError, refresh, onRefresh, o
           {query && <button className="icon-button" aria-label="Clear search" onClick={() => { setQuery(""); setOffset(0); }}><X size={16} /></button>}
         </div>
       </div>
-      {!office && <p className="service-note">{view === "trash" ? "Files stay here until you restore or permanently delete them." : "Drop files here or choose Upload files. Up to 16 MiB per file."}</p>}
+      {!office && <p className="service-note">{view === "trash" ? "Files stay here until you restore or permanently delete them." : `Drop files here or choose Upload files. Up to ${driveLimitLabel} per file.`}</p>}
       {(error || loadError) && <div role="alert" className="error-banner">{error || loadError}
         <button className="quiet-button" onClick={() => { setError(""); onRefresh(); }}>Refresh</button></div>}
       {notice && <p className="file-status" role="status">{notice}</p>}
+      {transfer && <UploadProgress transfer={transfer} />}
       <section className="workspace-panel file-list" aria-label="Files" aria-busy={busy || loading}>
         {!files.length && !loadError && <div className="calendar-empty">
           <HardDrive size={30} />
@@ -220,7 +265,8 @@ export default function DrivePage({ session, sessionError, refresh, onRefresh, o
                   <Star size={16} fill={file.starred ? "currentColor" : "none"} />
                 </button>
                 <a className="icon-button" href={downloadUrl(file)} download={file.name} aria-label={`Download ${file.name}`} title="Download"><Download size={16} /></a>
-                <button disabled={busy} className="icon-button" aria-label={`Email ${file.name}`} title="Email a copy" onClick={() => void email(file)}><Mail size={16} /></button>
+                <button disabled={busy || file.size > session.maxAttachmentBytes} className="icon-button" aria-label={`Email ${file.name}`}
+                  title={file.size > session.maxAttachmentBytes ? "Exceeds the 10 MiB email attachment limit" : "Email a copy"} onClick={() => void email(file)}><Mail size={16} /></button>
                 <button disabled={busy} className="icon-button" aria-label={`Rename ${file.name}`} title="Rename" onClick={() => setDialog(file)}><Pencil size={15} /></button>
                 <button disabled={busy} className="icon-button" aria-label={`Move ${file.name} to Trash`} title="Move to Trash" onClick={() => changeFile({ trashed: true })}><Trash2 size={16} /></button>
               </>}

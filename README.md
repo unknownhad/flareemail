@@ -49,7 +49,7 @@ changes end Gmailify and POP fetching from other accounts in Gmail on the web.
 - Flare Calendar with month, week and agenda views, private timed and all-day events, `.ics` export and **Add to calendar** from a message.
 - A shared app bar, mobile tabs, compact inbox view and keyboard calendar navigation.
 - Flare Calls links, calendar scheduling and upcoming calls via [Cloudflare Meet](https://github.com/cloudflare/meet) (formerly Orange Meets). **Meetings use Cloudflare's public demo. Anyone with a link can join.**
-- Flare Drive with private uploads up to 16 MiB each, name search, type filters, sorting, stars, downloads, rename and reversible Trash. Save incoming attachments to Drive or attach a file to a message.
+- [Flare Drive](docs/USAGE.md#flare-drive) with private uploads up to **10 GiB per file**, upload progress and cancellation, name search, type filters, sorting, stars, downloads, rename and reversible Trash. Save incoming attachments to Drive or attach a copy within the 10 MiB message attachment limit.
 - [Flare Office](docs/USAGE.md#flare-office) edits documents, spreadsheets, slides, text and Markdown in the browser. New files autosave to Drive. [Self-hosted LibreOffice WebAssembly](docs/USAGE.md#enabling-the-office-engine) is optional for native OpenDocument editing.
 - Split reading or a full-width panel with double-click and **Expand message**.
 - Light, dark and system themes with five accent colors.
@@ -214,7 +214,7 @@ Review migrations before running `db:remote`. Token-based CLI deployments need `
 - No IMAP/POP service, mail-history importer, multi-user hosting or offline cache.
 - Drafts save text and recipients, not attachments. Reattach files when reopening them.
 - Mail Trash is retained indefinitely. Drive has its own Trash and a confirmed permanent-delete action.
-- Office is for trusted files. Formatting, fonts and advanced features can change on export. Keep backups of important files. There is no simultaneous editing or version history.
+- Office edits trusted documents up to 16 MiB and text files up to 1 MiB. Larger files can be stored and downloaded from Drive. Formatting, fonts and advanced features can change on export. Keep backups of important files. There is no simultaneous editing or version history.
 - Message display is capped at 2,097,152 UTF-16 code units each for text and HTML. Original MIME is retained.
 - Inbound MIME parsing is bounded by message size, aggregate headers, part count, nesting depth and forwarded-address count; malformed mail remains available as the original `.eml`.
 - CID/data raster images support PNG, JPEG, GIF and WebP, up to 2 MiB and 16 megapixels each; CID previews total at most 8 MiB and message previews process at most 24 images. Other attachments can be downloaded or saved to Drive within its size limit.

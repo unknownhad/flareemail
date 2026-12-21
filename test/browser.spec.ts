@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { existsSync, readFileSync } from "node:fs";
 import { inflateRawSync } from "node:zlib";
 import { strFromU8, unzipSync } from "fflate";
-import type { DriveFile } from "../shared/drive";
+import { driveLimit, drivePartSize, type DriveFile } from "../shared/drive";
 import type { Draft, FullMessage } from "../src/types";
 import type { CalendarEvent } from "../shared/calendar";
 import { PNG_BASE64, PNG_DATA_URL } from "./image-fixture";
@@ -353,6 +353,93 @@ test("Flare Drive uploads, filters, renames, restores and confirms permanent del
   await page.getByRole("button", { name: "Delete forever", exact: true }).click();
   await expect(page.getByText("Trash is empty.")).toBeVisible();
   expect(state.files.size).toBe(0);
+  expect(state.errors).toEqual([]);
+});
+
+async function selectLargeFile(page: Page, size: number) {
+  await page.getByLabel("Choose files").evaluate((el: HTMLInputElement, size) => {
+    const files = new DataTransfer();
+    // Avoid allocating an oversized file to exercise the client-side limit.
+    const file = new File([new Uint8Array(Math.min(size, 18 * 1024 ** 2))], "Sample recording.docx");
+    if (file.size < size) Object.defineProperty(file, "size", { value: size });
+    files.items.add(file);
+    el.files = files.files;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }, size);
+}
+
+test("Drive retries one part, reports progress on a phone and keeps a large document download-only", async ({ page }) => {
+  const state = await fixtures(page);
+  const size = 2 * drivePartSize + 27;
+  const parts: number[] = [];
+  let completed: unknown;
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/drive/files/*/upload**", async (route) => {
+    const req = route.request();
+    if (req.method() === "POST") return route.fulfill({ json: { nonce: "example", uploadId: "example-upload" } });
+    const number = Number(new URL(req.url()).searchParams.get("part"));
+    parts.push(number);
+    if (number === 1 && parts.filter((n) => n === 1).length === 1) return route.fulfill({ status: 503, json: { error: "Retry" } });
+    if (number === 1) await waiting;
+    return route.fulfill({ json: { etag: `part-${number}` } });
+  });
+  await page.route("**/api/drive/files/*/complete", (route) => {
+    const req = route.request();
+    completed = req.postDataJSON();
+    const id = new URL(req.url()).pathname.split("/")[4];
+    const file = { id, version: 1, name: decodeURIComponent(req.headers()["x-flare-name"]),
+      size: Number(req.headers()["x-flare-size"]), modified: Date.now(), trashed: false, starred: false };
+    state.files.set(id, { file, body: Buffer.alloc(0) });
+    return route.fulfill({ json: { file } });
+  });
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/drive");
+  await expect(page.getByText(/Up to 10 GiB per file/)).toBeVisible();
+  await selectLargeFile(page, size);
+  const progress = page.getByRole("progressbar");
+  await expect(progress).toHaveAttribute("value", String(drivePartSize + 27));
+  await expect(page.getByRole("button", { name: "Cancel upload" })).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+  expect(state.files.size).toBe(0);
+  release();
+  await expect(page.getByText("1 file uploaded to Drive.")).toBeVisible();
+  await expect(progress).toHaveCount(0);
+  const link = page.getByRole("link", { name: "Sample recording.docx", exact: true });
+  await expect(link).toHaveAttribute("download", "Sample recording.docx");
+  await expect(page.getByRole("button", { name: "Email Sample recording.docx" })).toBeDisabled();
+  expect(parts.sort()).toEqual([1, 1, 2, 3]);
+  expect(completed).toEqual(["part-1", "part-2", "part-3"]);
+  expect([...state.files.values()][0].file.size).toBe(size);
+  expect(state.errors).toEqual([]);
+});
+
+test("Drive rejects oversized files before transfer and cancels partial uploads without publishing", async ({ page }) => {
+  const state = await fixtures(page);
+  let aborted = false;
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/drive/files/*/upload**", async (route) => {
+    if (route.request().method() === "POST") return route.fulfill({ json: { nonce: "example", uploadId: "example-upload" } });
+    if (route.request().method() === "DELETE") {
+      aborted = true;
+      return route.fulfill({ json: { ok: true } });
+    }
+    await waiting;
+    await route.fulfill({ json: { etag: "late" } }).catch(() => {});
+  });
+  await page.goto("/drive");
+  await selectLargeFile(page, driveLimit + 1);
+  await expect(page.getByRole("alert")).toContainText("Files can be up to 10 GiB");
+  expect(state.network.some((url) => url.includes("/upload"))).toBe(false);
+  await selectLargeFile(page, 2 * drivePartSize + 1);
+  await expect.poll(() => state.network.some((url) => url.includes("/upload?part="))).toBe(true);
+  await page.getByRole("button", { name: "Cancel upload" }).click();
+  release();
+  await expect(page.getByText("Upload cancelled.")).toBeVisible();
+  await expect.poll(() => aborted).toBe(true);
+  expect(state.files.size).toBe(0);
+  expect(state.network.some((url) => url.endsWith("/complete"))).toBe(false);
   expect(state.errors).toEqual([]);
 });
 

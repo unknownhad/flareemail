@@ -8,6 +8,7 @@ import { authenticate, checkOrigin, downloadHeaders, readLimited, secureResponse
 import { enforceSendLimit, ingestEmail, receiveEmail, sendQueued } from "../worker/mail";
 import { normalizeEmail, searchQuery, validateSend } from "../worker/validation";
 import type { Env, MailJob, MessageRow } from "../worker/types";
+import { driveLimit, drivePartSize, singleUploadLimit } from "../shared/drive";
 import { MAX_INLINE_IMAGE_BYTES } from "../shared/images";
 import { PNG_BASE64, PNG_DATA_URL, pngBytes } from "./image-fixture";
 
@@ -517,7 +518,7 @@ describe("workspace and private Drive", () => {
   const remove = (version: number) => worker.fetch(request(file, asJson("DELETE", { version })), testEnv());
 
   it("protects every service, engine asset, file and download and isolates the editor", async () => {
-    for (const url of ["/calls", "/drive", "/office", "/office/edit", "/office/edit?desktop=1", "/assets/office-engine.worker-example.js", "/office-engine/soffice.js", "/office-engine/soffice.wasm.0.bin", path, file, `${file}/download`]) {
+    for (const url of ["/calls", "/drive", "/office", "/office/edit", "/office/edit?desktop=1", "/assets/office-engine.worker-example.js", "/office-engine/soffice.js", "/office-engine/soffice.wasm.0.bin", path, file, `${file}/download`, `${file}/upload`, `${file}/complete`]) {
       expect((await worker.fetch(request(url, {}, ""), testEnv())).status).toBe(401);
       expect((await worker.fetch(request(url, {}, await signed("other@example.com")), testEnv())).status).toBe(403);
       const response = await get(url);
@@ -563,6 +564,133 @@ describe("workspace and private Drive", () => {
     expect((await env.MAIL_BUCKET.list({ prefix: `drive/${id}/` })).objects.length).toBe(1);
     expect(send).not.toHaveBeenCalled();
   });
+  const startUpload = async (size: number, version = 0) => {
+    const headers = {
+      "X-Flare-Name": "video.mp4", "X-Flare-Size": String(size), "X-Flare-Version": String(version),
+    };
+    const response = await worker.fetch(request(`${file}/upload`, { method: "POST", headers }), testEnv());
+    expect(response.status).toBe(201);
+    const result = await response.json<{ nonce: string; uploadId: string }>();
+    expect(result).not.toHaveProperty("key");
+    return { ...headers, "X-Flare-Nonce": result.nonce, "X-Flare-Upload": result.uploadId };
+  };
+  const part = (headers: Record<string, string>, number: number, body: Uint8Array<ArrayBuffer>) =>
+    worker.fetch(request(`${file}/upload?part=${number}`, {
+      method: "PUT", body, headers: { ...headers, "Content-Type": "application/octet-stream" },
+    }), testEnv());
+  const complete = (headers: Record<string, string>, etags: string[]) => worker.fetch(request(`${file}/complete`, {
+    method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(etags),
+  }), testEnv());
+  const abort = (headers: Record<string, string>) =>
+    worker.fetch(request(`${file}/upload`, { method: "DELETE", headers }), testEnv());
+  const range = (value: string, etag?: string) => worker.fetch(request(`${file}/download?version=1`, {
+    headers: { Range: value, ...(etag && { "If-Range": etag }) },
+  }), testEnv());
+
+  it("publishes only complete multipart uploads and streams exact ranges across part boundaries", async () => {
+    const size = 2 * drivePartSize + 5;
+    const headers = await startUpload(size);
+    const tags: string[] = [];
+    const sendPart = async (number: number, bytes: Uint8Array<ArrayBuffer>) => {
+      const result = await part(headers, number, bytes);
+      expect(result.status).toBe(200);
+      tags[number - 1] = (await result.json<{ etag: string }>()).etag;
+    };
+    const bytes = new Uint8Array(drivePartSize);
+    await sendPart(1, bytes.fill(11));
+    await sendPart(2, bytes.fill(22));
+    expect((await get(file)).status).toBe(404);
+    expect((await complete(headers, tags)).status).toBe(400);
+    await sendPart(3, new Uint8Array(5).fill(33));
+    const done = await complete(headers, tags);
+    expect(done.status).toBe(201);
+    expect(await done.json()).toMatchObject({ file: { id, size, name: "video.mp4", version: 1 } });
+    const first = await range(`bytes=${drivePartSize - 1}-${drivePartSize + 1}`);
+    expect(first.status).toBe(206);
+    expect(first.headers.get("Content-Range")).toBe(`bytes ${drivePartSize - 1}-${drivePartSize + 1}/${size}`);
+    expect([...new Uint8Array(await first.arrayBuffer())]).toEqual([11, 22, 22]);
+    const last = await range("bytes=-6", first.headers.get("ETag")!);
+    expect([...new Uint8Array(await last.arrayBuffer())]).toEqual([22, 33, 33, 33, 33, 33]);
+    const full = await get(`${file}/download`);
+    expect(full.headers.get("Accept-Ranges")).toBe("bytes");
+    const reader = full.body!.getReader();
+    let received = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+    }
+    expect(received).toBe(size);
+    expect((await env.MAIL_BUCKET.list({ prefix: `drive/${id}/` })).objects).toHaveLength(1);
+  });
+  it("enforces upload geometry, authenticated origin, cancellation and the 10 GiB upper bound", async () => {
+    expect(driveLimit).toBe(10 * 1024 ** 3);
+    const start = { method: "POST", headers: { "X-Flare-Name": "image.bin", "X-Flare-Version": "0", "X-Flare-Size": String(driveLimit + 1) } };
+    const url = `${file}/upload`;
+    expect((await worker.fetch(request(url, start, ""), testEnv())).status).toBe(401);
+    expect((await worker.fetch(request(url, { ...start, headers: { ...start.headers, Origin: "https://other.example" } }), testEnv())).status).toBe(403);
+    expect((await worker.fetch(request(url, start), testEnv())).status).toBe(413);
+    const max = await startUpload(driveLimit);
+    expect((await abort(max)).status).toBe(200);
+    const headers = await startUpload(2 * drivePartSize + 1);
+    for (const index of [0, 1, 2, 4, 1.5]) expect((await part(headers, index, new Uint8Array(1))).status).toBe(400);
+    expect((await part(headers, 3, new Uint8Array(2))).status).toBe(413);
+    expect((await part({ ...headers, "X-Flare-Nonce": "../mail" }, 3, new Uint8Array(1))).status).toBe(400);
+    expect((await complete(headers, ["first", "second", ""])).status).toBe(400);
+    expect((await part(headers, 3, new Uint8Array(1))).status).toBe(200);
+    expect((await abort(headers)).status).toBe(200);
+    expect((await part(headers, 3, new Uint8Array(1))).status).toBe(409);
+    expect((await get(file)).status).toBe(404);
+    expect((await env.MAIL_BUCKET.list({ prefix: `drive/${id}/` })).objects).toHaveLength(0);
+  });
+  it("binds multipart uploads to their original details and preserves a concurrent edit", async () => {
+    await put();
+    const headers = await startUpload(2 * drivePartSize + 1, 1);
+    expect((await part({ ...headers, "X-Flare-Name": "something-else.mp4" }, 3, new Uint8Array(1))).status).toBe(409);
+    const tags = [];
+    for (const n of [1, 2, 3]) {
+      const uploaded = await part(headers, n, new Uint8Array(n === 3 ? 1 : drivePartSize));
+      tags.push((await uploaded.json<{ etag: string }>()).etag);
+    }
+    await put("new.txt", "Keep this version", 1);
+    expect((await complete(headers, tags)).status).toBe(409);
+    expect(await contents(await get(`${file}/download`))).toBe("Keep this version");
+    expect((await env.MAIL_BUCKET.list({ prefix: `drive/${id}/` })).objects).toHaveLength(1);
+  });
+  it("handles the complete 10 GiB manifest and stores sizes above 32 bits", async () => {
+    const headers = await startUpload(driveLimit);
+    const tags = Array.from({ length: driveLimit / drivePartSize }, (_, i) => `${i}`.padStart(256, "x"));
+    const finish = vi.fn(async (parts: R2UploadedPart[]) => {
+      expect(parts).toHaveLength(1280);
+      expect(parts.at(-1)).toEqual({ partNumber: 1280, etag: tags.at(-1) });
+    });
+    const bucket = {
+      resumeMultipartUpload: (key: string) => ({
+        complete: async (parts: R2UploadedPart[]) => {
+          await finish(parts);
+          return { key, size: driveLimit };
+        },
+      }),
+    } as unknown as R2Bucket;
+    const result = await worker.fetch(request(`${file}/complete`, {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(tags),
+    }), { ...testEnv(), MAIL_BUCKET: bucket });
+    expect(result.status).toBe(201);
+    expect(finish).toHaveBeenCalledOnce();
+    expect(await (await get(file)).json()).toMatchObject({ file: { size: driveLimit } });
+    await abort(headers);
+  });
+  it("handles suffix, open, invalid and stale download ranges", async () => {
+    await put();
+    expect(await contents(await range("bytes=1-"))).toBe("ello");
+    expect(await contents(await range("bytes=3-99"))).toBe("lo");
+    expect(await contents(await range("bytes=1-2", '"old"'))).toBe("Hello");
+    for (const spec of ["bytes=3-2", "bytes=5-", "bytes=-0", "bytes=1-2,4-4", "bytes=-"]) {
+      const response = await range(spec);
+      expect(response.status).toBe(416);
+      expect(response.headers.get("Content-Range")).toBe("bytes */5");
+    }
+  });
   it("filters, renames, stars, restores and only purges from Trash", async () => {
     await put();
     await put("photo.png", "other", 0, `${path}/${crypto.randomUUID()}`);
@@ -597,7 +725,7 @@ describe("workspace and private Drive", () => {
   it("rejects malformed uploads, oversized files, arbitrary keys and invalid views", async () => {
     for (const name of ["", "..", "../file", "a\\b", "bad\nname", "x".repeat(161), "safe\u202etxt"]) expect((await put(name)).status).toBe(400);
     expect((await put("ok", "test", -1)).status).toBe(400);
-    expect((await put("big", "a".repeat(16 * 1024 * 1024 + 1))).status).toBe(413);
+    expect((await put("big", "a".repeat(singleUploadLimit + 1))).status).toBe(413);
     for (const input of [{ version: 1, object_key: "mail/body" }, { version: 0, name: "file" }, { version: 1, name: "../file" }, { version: 1, trashed: true, starred: false }]) {
       expect((await patch(input)).status).toBe(400);
     }

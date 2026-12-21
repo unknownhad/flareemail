@@ -4,7 +4,7 @@ import MessageBody from "../MessageBody";
 import type { FullMessage, MailSummary } from "../types";
 import { formatBytes, initials, statusLabel } from "../mailbox";
 import type { DraftAction } from "../message-draft";
-import { driveLimit, validName, type DriveFile } from "../../shared/drive";
+import { validName, type DriveFile } from "../../shared/drive";
 import { editable, editorUrl, putFile } from "../drive/files";
 
 function Attachment({ item, messageId }: { item: FullMessage["attachments"][number]; messageId: string }) {
@@ -17,7 +17,6 @@ function Attachment({ item, messageId }: { item: FullMessage["attachments"][numb
     setSaving(true);
     setError("");
     try {
-      if (item.size > driveLimit) throw new Error("Drive accepts files up to 16 MiB.");
       if (!validName(item.filename)) throw new Error("Download this attachment and rename it before uploading to Drive.");
       const response = await fetch(url, {
         credentials: "same-origin", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(30000),

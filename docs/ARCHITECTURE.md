@@ -118,7 +118,7 @@ credentials and its own admission policy. Do not give guests mailbox access.
 
 ## Drive and Office
 
-Drive saves a new object at `drive/<file UUID>/<revision UUID>` and publishes
+Drive saves a new object at `drive/<file UUID>/<revision>` and publishes
 the pointer with a conditional D1 write. Every file lookup and mutation
 checks the verified owner; `version` covers metadata and contents. Old
 objects are retired by triggers into `drive_cleanup` in the same transaction.
@@ -126,6 +126,16 @@ The Worker retries bounded R2 deletes on writes. If a Worker stops between
 the R2 upload and D1 commit, an unreferenced object can remain. Reconcile
 against a consistent D1 snapshot before removing any such bytes. A D1-only
 rollback cannot restore a deleted object.
+
+Files up to 16 MiB use a single PUT. For larger files (up to 10 GiB), the
+browser sends two 8 MiB slices at a time through the authenticated Worker
+using [R2 multipart uploads](https://developers.cloudflare.com/r2/api/workers/workers-multipart-usage/).
+Each request derives the same revision key from the authenticated owner,
+file ID, server nonce, file name, expected version and size. R2 binds the
+upload ID to this key. The Worker checks part sizes and order, completes
+the upload and verifies the object size before publishing it in D1.
+Cancellation requests an abort; R2 expires abandoned parts after seven days
+by default. Downloads stream from R2 and support single byte ranges.
 
 Mail copies attachments through the authenticated download and Drive upload
 routes. Compose and Drive both fetch a version-specific copy before attaching

@@ -111,13 +111,22 @@ or camera permission is needed by the mailbox Worker.
 
 ## Flare Drive
 
-Choose **Upload files** or drop files on the file list. Each upload gets
-its own ID, even when names match. The limit is 16 MiB per file. Search
-matches file names. Filter by type or sort by name, size or last change.
-Star files for quick access. The envelope opens a message with a copy of
-the file attached for review. Select a compatible file
-to open it in Office, or use the download arrow for the original bytes.
-Other files download as attachments. Open only files you trust.
+Choose **Upload files** or drop files on the list. Drive accepts **up to
+10 GiB per file**. Each upload gets its own ID, even when names match.
+Cloudflare storage and operation charges can apply.
+
+Keep the tab open while uploading. Files over 16 MiB upload in parts, with
+progress and automatic retries for temporary failures. **Cancel** stops the
+current upload and the remaining queue. Completed files stay in Drive. If
+you close the tab or your sign-in expires, check Drive and restart unfinished
+uploads.
+
+Search by name, filter by type, star files or sort by name, size or last
+change. The envelope attaches a copy to a new message for review (10 MiB
+total attachment limit). Select a compatible file to open it in Office,
+or use the download arrow for the original bytes. Documents over 16 MiB
+and text files over 1 MiB download instead of opening in the browser editor.
+Open only files you trust.
 
 Trash keeps the contents until you restore the file or confirm **Delete
 forever**. Deletion removes access immediately. Old versions and deleted

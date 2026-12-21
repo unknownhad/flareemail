@@ -1,5 +1,10 @@
 export const driveEndpoint = "/api/drive/files";
-export const driveLimit = 16 * 1024 * 1024;
+const MiB = 1024 ** 2;
+export const driveLimit = 10 * 1024 * MiB;
+export const driveLimitLabel = `${driveLimit / 1024 ** 3} GiB`;
+export const singleUploadLimit = 16 * MiB;
+export const drivePartSize = 8 * MiB;
+export const officeLimit = 16 * MiB;
 export const textLimit = 1024 * 1024;
 export const nameLimit = 160;
 export const fileId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;

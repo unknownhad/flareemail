@@ -1,8 +1,9 @@
 import {
-  documentTypes, driveEndpoint, driveLimit, fileGroups, fileId, fileOrders, textTypes, validName, type DriveFile,
+  documentTypes, driveEndpoint, fileGroups, fileId, fileOrders, textTypes, validName, type DriveFile,
 } from "../../shared/drive";
-import { downloadHeaders, HttpError, json, readJson, readLimited } from "../security";
+import { HttpError, json, readJson } from "../security";
 import type { Env } from "../types";
+import { download, upload } from "./drive-transfer";
 
 const columns = "id, version, name, size, modified, starred, trashed";
 type Row = Omit<DriveFile, "starred" | "trashed"> & { starred: number; trashed: number };
@@ -51,21 +52,14 @@ async function cleanup(env: Env) {
   }
 }
 
-async function write(request: Request, env: Env, owner: string, id: string) {
-  const version = Number(request.headers.get("X-Flare-Version") ?? -1);
-  let name: string;
-  try { name = decodeURIComponent(request.headers.get("X-Flare-Name") || ""); }
-  catch { throw new HttpError(400, "Invalid file name."); }
-  if (!validName(name) || version < 0 || !Number.isSafeInteger(version)) throw new HttpError(400, "Invalid file name or version.");
-  if (request.headers.get("Content-Type") !== "application/octet-stream") throw new HttpError(415, "Expected a file.");
-  if (Number(request.headers.get("Content-Length")) > driveLimit) throw new HttpError(413, "Files can be up to 16 MiB.");
-  const bytes = await readLimited(request.body, driveLimit, "Files can be up to 16 MiB.");
-  const key = `drive/${id}/${crypto.randomUUID()}`;
-  await env.MAIL_BUCKET.put(key, bytes);
+async function write(request: Request, env: Env, owner: string, id: string, action?: string, part: string | null = null) {
+  const stored = await upload(request, env.MAIL_BUCKET, owner, id, action, part);
+  if (stored instanceof Response) return stored;
+  const { name, version, key, size } = stored;
   // Never delete the new object on an ambiguous D1 transport error. Only an
   // explicit lost compare-and-swap proves that this object wasn't adopted.
   const db = env.MAIL_DB;
-  const fields = [name, key, bytes.byteLength, Date.now(), owner, id];
+  const fields = [name, key, size, Date.now(), owner, id];
   const row = await (version === 0
     ? db.prepare(`INSERT INTO drive_files(name, object_key, size, modified, owner, id, version)
         VALUES (?,?,?,?,?,?,1) ON CONFLICT(id) DO NOTHING RETURNING ${columns}`).bind(...fields)
@@ -73,7 +67,8 @@ async function write(request: Request, env: Env, owner: string, id: string) {
         WHERE owner=? AND id=? AND version=? AND trashed=0 RETURNING ${columns}`).bind(...fields, version)
   ).first<Row>();
   if (!row) {
-    await db.prepare("INSERT INTO drive_cleanup VALUES (?)").bind(key).run();
+    await db.prepare(`INSERT OR IGNORE INTO drive_cleanup SELECT ?
+      WHERE NOT EXISTS (SELECT 1 FROM drive_files WHERE object_key=?)`).bind(key, key).run();
     await cleanup(env);
     throw conflict();
   }
@@ -97,9 +92,11 @@ export async function handleDrive(request: Request, env: Env, owner: string) {
     if (!action) return json({ file: present(file) });
     if (searchParams.has("version") && Number(searchParams.get("version")) !== row.version) throw conflict();
     if (!object_key.startsWith(`drive/${id}/`)) throw missing();
-    const object = await env.MAIL_BUCKET.get(object_key);
-    if (!object || object.size !== row.size) throw new HttpError(503, "File contents unavailable. Try again later.");
-    return new Response(object.body, { headers: downloadHeaders(row.name) });
+    return download(request, env.MAIL_BUCKET, object_key, row.name, row.size);
+  }
+  if ((action === "upload" && ["POST", "PUT", "DELETE"].includes(method)) ||
+      (action === "complete" && method === "POST")) {
+    return write(request, env, owner, id, action, searchParams.get("part"));
   }
   if (action !== undefined) throw missing();
   if (method === "PUT") return write(request, env, owner, id);

@@ -5,7 +5,9 @@ if (!/^https:\/\/[a-z0-9.-]+$/.test(origin)) throw new Error("Pass the HTTPS mai
 const paths = ["/", "/favicon.svg", "/api/session", "/api/messages", "/api/drafts", "/api/messages/aaaaaaaa/raw", "/api/messages/aaaaaaaa/attachments/aaaaaaaa", "/api/messages/aaaaaaaa/inline/aaaaaaaa"];
 paths.push("/calendar", "/api/calendar/events", "/calls", "/drive", "/office", "/office/edit", "/office/edit?new=docx",
   "/office/edit?new=odt&desktop=1", "/office-thread.js", "/office-notices.txt", "/api/drive/files",
-  "/api/drive/files/11111111-1111-4111-8111-111111111111/download");
+  "/api/drive/files/11111111-1111-4111-8111-111111111111/download",
+  "/api/drive/files/11111111-1111-4111-8111-111111111111/upload",
+  "/api/drive/files/11111111-1111-4111-8111-111111111111/complete");
 for (const dir of ["assets", "office-engine"]) {
   const files = await readdir(new URL(`../dist/${dir}/`, import.meta.url)).catch((error) => {
     if (error.code !== "ENOENT") throw error;

@@ -107,6 +107,16 @@ a.file-name:hover span:last-child { text-decoration: underline; color: var(--acc
 .file-actions .icon-button { padding: 6px; }
 .file-pages { justify-content: center; padding: 8px; color: var(--muted); font-size: 12px; }
 .file-status { font-size: 13px; color: var(--accent); overflow-wrap: anywhere; }
+.drive-transfer {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  margin-bottom: 14px; padding: 14px 16px; gap: 8px 14px; font-size: 13px;
+}
+.drive-transfer > div { display: flex; flex-wrap: wrap; min-width: 0; gap: 4px 12px; align-items: baseline; }
+.drive-transfer strong { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drive-transfer span, .drive-transfer small { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.drive-transfer progress { width: 100%; height: 7px; accent-color: var(--accent); }
+.drive-transfer progress, .drive-transfer small { grid-column: 1 / -1; }
+.drive-transfer button { grid-area: 1 / 2; }
 .drive-picker {
   width: min(480px, 94vw); max-height: 80dvh; padding: 18px; border: 1px solid var(--border);
   color: var(--text); background: var(--surface); border-radius: var(--radius); box-shadow: var(--panel-shadow);

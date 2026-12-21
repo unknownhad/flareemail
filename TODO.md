@@ -27,6 +27,7 @@ The default deployment should keep mail and application data in the owner's Clou
 - [x] Browser editing for documents, spreadsheets, slides, Markdown and text, with optional self-hosted Writer, Calc and Impress.
 - [x] Autosave, save as copy, version conflict recovery and local download.
 - [x] Drive filters, sorting, attachment saving and a Drive file picker in Compose.
+- [x] Private multipart Drive uploads up to 10 GiB, progress, cancellation, part retries and byte-range downloads.
 - [x] Five selectable accents across the light and dark themes.
 
 ## Before relying on it for important mail
@@ -119,7 +120,7 @@ Done when expired credentials do not affect email, reconnecting does not duplica
 ## Platform extensions
 
 - [x] Keep active services in `shared/services.ts` with shared navigation and feature modules.
-- [ ] Add Drive folders, resumable large uploads, quota management and recovery for orphaned objects.
+- [ ] Add Drive folders, resuming interrupted uploads after closing the tab, quota management and recovery for orphaned objects.
 - [ ] Isolate the Office engine on a separate origin before supporting shared or untrusted documents. Test format fidelity across upstream upgrades.
 - [ ] Add a local-first implementation before enabling optional Google Calendar, Drive, Tasks or Contacts synchronization.
 - [ ] Store provider consent and refresh credentials only in private secret/config storage with minimum scopes, disconnect/revoke and expiry handling.

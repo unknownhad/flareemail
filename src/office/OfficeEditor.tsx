@@ -1,7 +1,7 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ViewerController } from "@p10node/office-engine";
 import { ArrowLeft, CloudCheck, Copy, Download, FileWarning, LoaderCircle, Maximize2, Minimize2, Save } from "lucide-react";
-import { desktopTypes, driveEndpoint, extension, fileId, nameLimit, textLimit, textTypes, validName, type DriveFile } from "../../shared/drive";
+import { desktopTypes, driveEndpoint, extension, fileId, nameLimit, officeLimit, textLimit, textTypes, validName, type DriveFile } from "../../shared/drive";
 import type { PageProps } from "../platform/Workspace";
 import ServiceNavigation from "../components/ServiceNavigation";
 import ThemeControl from "../components/ThemeControl";
@@ -86,6 +86,7 @@ export default function OfficeEditor({ sessionError }: PageProps) {
       setFile(item);
       const ext = extension(item.name);
       setName(item.name.slice(0, -ext.length - 1));
+      if (item.size > officeLimit) throw new Error("Office can edit documents up to 16 MiB. Download the original to open it locally.");
       if (!editable(item)) throw new Error("Unsupported format or size. Text files must be UTF-8 and at most 1 MiB.");
       const bytes = id ? await readFile(item, signal) : undefined;
       signal.throwIfAborted();
@@ -147,6 +148,7 @@ export default function OfficeEditor({ sessionError }: PageProps) {
     try {
       if (!name.trim() || !validName(title)) throw new Error("Enter a shorter file name without slashes.");
       if (suggested && extension(suggested) !== suffix) throw new Error("The exported format didn’t match the file. Save was cancelled.");
+      if (action !== "download" && blob.size > officeLimit) throw new Error("This file exceeds the 16 MiB editing limit. Download a copy to keep your work.");
       if (webTypes.includes(suffix) || desktop) checkPackage(await blob.arrayBuffer(), suffix);
       if (action === "download") {
         const link = document.createElement("a");
