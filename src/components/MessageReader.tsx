@@ -1,8 +1,9 @@
 import { useEffect, useRef } from "react";
-import { Archive, ArrowLeft, Download, FileText, Inbox, Mail, Maximize2, Minimize2, Paperclip, Reply, Shield, Trash2 } from "lucide-react";
+import { Archive, ArrowLeft, CalendarPlus, Download, FileText, Forward, Inbox, Mail, Maximize2, Minimize2, Paperclip, Reply, ReplyAll, Shield, Trash2 } from "lucide-react";
 import MessageBody from "../MessageBody";
 import type { FullMessage, MailSummary } from "../types";
 import { formatBytes, initials, statusLabel } from "../mailbox";
+import type { DraftAction } from "../message-draft";
 
 function safeUnsubscribeUrl(value: string) {
   return /^(?:https:|mailto:)/i.test(value) ? value : undefined;
@@ -15,10 +16,11 @@ type MessageReaderProps = {
   onToggleExpanded(): void;
   onClose(): void;
   onPatch(message: MailSummary, update: Record<string, unknown>): void;
-  onReply(message: FullMessage): void;
+  onRespond(message: FullMessage, action: DraftAction): void;
+  onCreateEvent(message: FullMessage): void;
 };
 
-export default function MessageReader({ selected, reading, expanded, onToggleExpanded, onClose, onPatch, onReply }: MessageReaderProps) {
+export default function MessageReader({ selected, reading, expanded, onToggleExpanded, onClose, onPatch, onRespond, onCreateEvent }: MessageReaderProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     if (expanded) heading.current?.focus({ preventScroll: true });
@@ -33,9 +35,12 @@ export default function MessageReader({ selected, reading, expanded, onToggleExp
         {expanded ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
       </button>
       {selected && <div className="toolbar-actions">
-        <button className="icon-button" title="Archive" aria-label="Archive message" onClick={() => onPatch(selected, { folder: "archive" })}><Archive size={17} /></button>
+        {["archive", "spam"].includes(selected.folder)
+          ? <button className="icon-button" title={selected.direction === "outbound" ? "Move to Sent" : "Move to Inbox"}
+            onClick={() => onPatch(selected, { folder: selected.direction === "outbound" ? "sent" : "inbox" })}><Inbox size={17} /></button>
+          : <button className="icon-button" title="Archive" aria-label="Archive message" onClick={() => onPatch(selected, { folder: "archive" })}><Archive size={17} /></button>}
         <button className="icon-button" aria-label="Mark as unread" onClick={() => onPatch(selected, { unread: true })}><Mail size={17} /></button>
-        <button className="icon-button" aria-label="Move to spam" onClick={() => onPatch(selected, { folder: "spam" })}><Shield size={17} /></button>
+        {selected.folder !== "spam" && <button className="icon-button" aria-label="Move to spam" onClick={() => onPatch(selected, { folder: "spam" })}><Shield size={17} /></button>}
         <button className="icon-button" aria-label={selected.folder === "trash" ? "Restore message" : "Move to trash"}
           onClick={() => onPatch(selected, { folder: selected.folder === "trash" ? (selected.direction === "outbound" ? "sent" : "inbox") : "trash" })}>
           {selected.folder === "trash" ? <Inbox size={17} /> : <Trash2 size={17} />}
@@ -81,9 +86,12 @@ export default function MessageReader({ selected, reading, expanded, onToggleExp
         </a>)}
       </section>}
       <div className="reader-bottom">
-        <button className="secondary-button" onClick={() => onReply(selected)}><Reply size={16} />Reply</button>
+        <button className="secondary-button" onClick={() => onRespond(selected, "reply")}><Reply size={16} />Reply</button>
+        {selected.to.length + selected.cc.length > 1 &&
+          <button className="secondary-button" onClick={() => onRespond(selected, "reply-all")}><ReplyAll size={16} />Reply all</button>}
+        <button className="secondary-button" onClick={() => onRespond(selected, "forward")}><Forward size={16} />Forward</button>
+        <button className="secondary-button" onClick={() => onCreateEvent(selected)}><CalendarPlus size={16} />Add to calendar</button>
         <a className="quiet-button" href={`/api/messages/${selected.id}/raw`}><Download size={14} />Export .eml</a>
-        <span className="saved-indicator">Saved</span>
       </div>
     </div>}
   </article>;

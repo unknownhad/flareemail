@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Cloud, FileText, Inbox, LoaderCircle, Mail, MailOpen, MoreHorizontal, RefreshCw, Search, Shield, Trash2 } from "lucide-react";
+import { Archive, ArrowLeft, ArrowRight, Cloud, FileText, Inbox, LoaderCircle, Mail, MailOpen, MoreHorizontal, Paperclip, RefreshCw, Search, Shield, Star, Trash2 } from "lucide-react";
 import type { Draft, MailSummary, MessageUpdate } from "../types";
 import { dateLabel, initials, statusLabel } from "../mailbox";
 import MessageContextMenu from "./MessageContextMenu";
@@ -11,6 +11,8 @@ type MessageListProps = {
   domain: string;
   query: string;
   debouncedQuery: string;
+  filters: { unread: boolean; attachments: boolean };
+  onFiltersChange(filters: MessageListProps["filters"]): void;
   viewingDrafts: boolean;
   messages: MailSummary[];
   drafts: Draft[];
@@ -34,7 +36,7 @@ type MessageListProps = {
 export default function MessageList({
   title, folder, mailbox, domain, query, debouncedQuery, viewingDrafts, messages, drafts, selectedId,
   loading, error, offset, hasMore, onSelectMessage, onOpenDraft, onPatch, onResetFilters,
-  onRefresh, onCompose, onPrevious, onNext, onBulkPatch, onExpandMessage,
+  onRefresh, onCompose, onPrevious, onNext, onBulkPatch, onExpandMessage, filters, onFiltersChange,
 }: MessageListProps) {
   const [checked, setChecked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -45,12 +47,13 @@ export default function MessageList({
   const closeMenu = useCallback(() => setContext(undefined), []);
   const selectedIds = messages.filter((message) => checked.includes(message.id)).map((message) => message.id);
   const allChecked = messages.length > 0 && selectedIds.length === messages.length;
+  const filtering = !viewingDrafts && (filters.unread || filters.attachments);
 
   useEffect(() => {
     window.clearTimeout(selectionTimer.current);
     setChecked([]);
     setContext(undefined);
-  }, [folder, mailbox, domain, debouncedQuery, offset]);
+  }, [folder, mailbox, domain, debouncedQuery, offset, filters]);
   useEffect(() => () => window.clearTimeout(selectionTimer.current), []);
   useEffect(() => {
     setChecked((value) => {
@@ -91,10 +94,15 @@ export default function MessageList({
         {!viewingDrafts && messages.length > 0 ? <input type="checkbox" ref={allCheckbox}
           aria-label="Select all messages on this page" disabled={busy || loading} checked={allChecked}
           onChange={() => setChecked(allChecked ? [] : messages.map((message) => message.id))} /> : <span className="list-indicator" />}
-        {viewingDrafts ? "Saved drafts" : debouncedQuery ? "Matching messages" : "Messages"}
+        {viewingDrafts ? "Saved drafts" : <>
+          <button className="filter-toggle" aria-pressed={filters.unread}
+            onClick={() => onFiltersChange({ ...filters, unread: !filters.unread })}><Mail size={14} />Unread</button>
+          <button className="filter-toggle" aria-pressed={filters.attachments}
+            onClick={() => onFiltersChange({ ...filters, attachments: !filters.attachments })}><Paperclip size={14} />Attachments</button>
+        </>}
       </div>
       <div className="toolbar-actions">
-        {(domain || mailbox || query || offset > 0) && <button className="quiet-button" onClick={onResetFilters}>Reset filters</button>}
+        {(domain || mailbox || query || filtering || offset > 0) && <button className="quiet-button" onClick={onResetFilters}>Reset filters</button>}
         {loading && <LoaderCircle size={14} className="spin" />}
         <button className="icon-button" onClick={onRefresh} aria-label="Refresh mailbox"><RefreshCw size={16} /></button>
       </div>
@@ -103,6 +111,8 @@ export default function MessageList({
       <span aria-live="polite">{selectedIds.length} selected</span>
       <button className="quiet-button" disabled={busy} onClick={() => void act(selectedIds, { unread: false })}><MailOpen size={15} />Mark as read</button>
       <button className="quiet-button" disabled={busy} onClick={() => void act(selectedIds, { unread: true })}><Mail size={15} />Mark as unread</button>
+      <button className="quiet-button" aria-label="Archive selected messages" disabled={busy}
+        onClick={() => void act(selectedIds, { folder: "archive" })}><Archive size={15} />Archive</button>
       <button className="quiet-button" disabled={busy} onClick={() => void act(selectedIds, { folder: "spam" })}><Shield size={15} />Move to spam</button>
       <button className="quiet-button" disabled={busy} onClick={() => void act(selectedIds, { folder: "trash" })}><Trash2 size={15} />Move to trash</button>
       <button className="quiet-button" disabled={busy} onClick={() => setChecked([])}>Clear selection</button>
@@ -123,7 +133,8 @@ export default function MessageList({
         }}>
         <input className="message-checkbox" type="checkbox" aria-label={`Select ${message.subject}`} disabled={busy}
           checked={checked.includes(message.id)} onChange={(event) => setChecked((value) => event.target.checked ? [...value, message.id] : value.filter((id) => id !== message.id))} />
-        <button className="message-select" disabled={busy} aria-label={`Open ${message.subject}`}
+        <button className="message-select" disabled={busy} aria-label={`Open ${message.subject || "(No subject)"}`}
+          aria-description={`${message.unread ? "Unread" : "Read"}${message.attachment_count ? `, attachments: ${message.attachment_count}` : ""}`}
           onClick={(event) => {
             window.clearTimeout(selectionTimer.current);
             // Do not move/shrink the clicked row between the two pointer
@@ -145,10 +156,11 @@ export default function MessageList({
           </span>
           <span className="message-preview">
             <span className="message-sender">
-              {message.direction === "outbound" ? `To: ${message.to.join(", ") || message.cc.join(", ") || "Bcc recipients"}` : message.from_name || message.from_address}
-              {!!message.unread && <span className="unread-dot" />}
+              <span className="sender-name">{message.direction === "outbound" ? `To: ${message.to.join(", ") || message.cc.join(", ") || "Bcc recipients"}` : message.from_name || message.from_address}</span>
+              {!!message.unread && <span className="unread-label"><span className="unread-dot" />Unread</span>}
+              {message.attachment_count > 0 && <span className="attachment-indicator" title={`${message.attachment_count} attachment${message.attachment_count > 1 ? "s" : ""}`}><Paperclip size={13} />{message.attachment_count}</span>}
             </span>
-            <strong>{message.subject || "(No subject)"}</strong><span>{message.snippet || "Message is being processed…"}</span>
+            <strong>{message.subject || "(No subject)"}</strong><span className="message-snippet">{message.snippet || "Message is being processed…"}</span>
             {message.direction === "outbound" && <span className={`delivery-status ${message.status.includes("failed") || message.status.includes("unknown") ? "warning-text" : ""}`}>
               {statusLabel(message.status)}
             </span>}
@@ -160,7 +172,7 @@ export default function MessageList({
             disabled={busy}
             aria-label={message.starred ? "Unstar message" : "Star message"}
             onClick={() => onPatch(message, { starred: !message.starred })}>
-            <span aria-hidden="true">★</span>
+            <Star size={16} fill={message.starred ? "currentColor" : "none"} />
           </button>
           <button className="icon-button message-more" aria-label={`More actions for ${message.subject}`} aria-haspopup="menu" disabled={busy}
             onClick={(event) => {
@@ -177,9 +189,10 @@ export default function MessageList({
       {!loading && !error && (viewingDrafts ? drafts.length === 0 : messages.length === 0) &&
         <div className="empty-state">
           <span className="empty-icon">{debouncedQuery ? <Search size={30} /> : viewingDrafts ? <FileText size={30} /> : <Inbox size={32} />}</span>
-          <h2>{debouncedQuery ? "No matching messages" : viewingDrafts ? "No drafts" : "No messages"}</h2>
-          <p>{debouncedQuery ? "Try a sender, subject, or word from the message text." : viewingDrafts ? "Saved drafts will appear here." : mailbox ? "No messages for this address in this view. Select All addresses or reset the filters." : folder === "inbox" ? "New mail appears here after processing. Existing mail from other providers is not imported automatically." : "There are no messages in this folder."}</p>
-          {folder === "inbox" && !debouncedQuery && <button className="quiet-button" onClick={onCompose}>New message <ArrowRight size={15} /></button>}
+          <h2>{filtering && filters.unread && !filters.attachments ? "No unread messages" : debouncedQuery || filtering ? "No matching messages" : viewingDrafts ? "No drafts" : "No messages"}</h2>
+          <p>{filtering ? "Clear the message filters to see the rest of your mail." : debouncedQuery ? "Try a sender, subject, or word from the message text." : viewingDrafts ? "Saved drafts will appear here." : mailbox ? "No messages for this address in this view. Select All addresses or reset the filters." : folder === "inbox" ? "New mail appears here after processing. Existing mail from other providers is not imported automatically." : "There are no messages in this folder."}</p>
+          {filtering ? <button className="secondary-button" onClick={() => onFiltersChange({ unread: false, attachments: false })}>Clear message filters</button>
+            : folder === "inbox" && !debouncedQuery && <button className="quiet-button" onClick={onCompose}>New message <ArrowRight size={15} /></button>}
         </div>}
     </div>
     <footer className="list-footer">
