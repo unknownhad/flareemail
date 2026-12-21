@@ -1,4 +1,5 @@
 import { handleDrafts } from "./api/drafts";
+import { handleCalendar } from "./api/calendar";
 import { handleMessages } from "./api/messages";
 import { submitMessage } from "./api/send";
 import { handleSpam } from "./api/spam";
@@ -27,13 +28,16 @@ export async function handleApi(request: Request, env: Env, owner: string) {
     const messages = mailboxFilter(url, env);
     const draftScope = mailboxFilter(url, env, "json_extract(payload_json,'$.from')");
     const { results } = await env.MAIL_DB.prepare(
-      `SELECT folder,COUNT(*) AS total,SUM(unread) AS unread FROM messages${messages.where.length ? ` WHERE ${messages.where.join(" AND ")}` : ""} GROUP BY folder`,
+      `SELECT folder, SUM(total) AS total, SUM(unread) AS unread FROM mail_counts
+       WHERE ${[...messages.where, "total > 0"].join(" AND ")} GROUP BY folder`,
     ).bind(...messages.params).all();
     const drafts = await env.MAIL_DB.prepare(
       `SELECT COUNT(*) AS total FROM drafts${draftScope.where.length ? ` WHERE ${draftScope.where.join(" AND ")}` : ""}`,
     ).bind(...draftScope.params).first<{ total: number }>();
     return json({ folders: results, drafts: drafts?.total || 0 });
   }
+
+  if (pathname.startsWith("/api/calendar/")) return handleCalendar(request, env);
 
   const spamResponse = await handleSpam(request, env, owner);
   if (spamResponse) return spamResponse;

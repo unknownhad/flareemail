@@ -82,7 +82,7 @@ beforeEach(async () => {
   queued.length = 0;
   send.mockReset();
   send.mockResolvedValue({ messageId: "<provider-test@example.net>" });
-  await env.MAIL_DB.batch(["attachments", "messages", "drafts", "rate_limits", "spam_rules"].map((table) => env.MAIL_DB.prepare(`DELETE FROM ${table}`)));
+  await env.MAIL_DB.batch(["attachments", "messages", "drafts", "rate_limits", "spam_rules", "calendar_events"].map((table) => env.MAIL_DB.prepare(`DELETE FROM ${table}`)));
 });
 
 describe("authentication and privacy boundaries", () => {
@@ -230,6 +230,39 @@ describe("spam rules", () => {
 });
 
 describe("inbound storage and reading", () => {
+  it("keeps scoped totals correct through delivery, opening, bulk moves, restores and deletes", async () => {
+    const app = testEnv();
+    const stats = async (scope = "") => (await worker.fetch(request(`/api/stats${scope}`), app)).json();
+    for (const [address, raw] of [["me@example.com", "a"], ["me@example.com", "b"], ["support@example.com", "a"], ["me@example.com", "a"]]) {
+      await receiveEmail(inbound(address, raw), app);
+    }
+    expect(await stats()).toMatchObject({ folders: [{ folder: "inbox", total: 3, unread: 3 }] });
+    const ids = queued.slice(0, 2).map((job) => job.id);
+    await worker.fetch(request(`/api/messages/${ids[0]}/open`, asJson("POST", {})), app);
+    expect(await stats("?mailbox=me%40example.com")).toMatchObject({ folders: [{ folder: "inbox", total: 2, unread: 1 }] });
+    const update = (changes: object) => worker.fetch(request("/api/messages/bulk", asJson("POST", { ids, changes })), app);
+    expect((await update({ unread: false, folder: "archive" })).status).toBe(200);
+    expect(await stats()).toMatchObject({ folders: [{ folder: "archive", total: 2, unread: 0 }, { folder: "inbox", total: 1, unread: 1 }] });
+    await update({ folder: "inbox", unread: true });
+    await update({ folder: "inbox", unread: true });
+    expect(await stats()).toMatchObject({ folders: [{ folder: "inbox", total: 3, unread: 3 }] });
+    await env.MAIL_DB.prepare("DELETE FROM messages WHERE mailbox = ?").bind("me@example.com").run();
+    expect(await stats("?mailbox=me%40example.com")).toMatchObject({ folders: [] });
+  });
+  it("combines unread and attachment filters with scoped search before pagination", async () => {
+    const app = testEnv();
+    const insert = env.MAIL_DB.prepare(`INSERT INTO messages
+      (id,mailbox,direction,folder,status,subject,received_at,unread,attachment_count)
+      VALUES (?,?,'inbound','inbox','ready','Quarterly report',?,?,?)`);
+    await env.MAIL_DB.batch([
+      insert.bind("report-target", "me@example.com", 1, 1, 2),
+      insert.bind("report-other", "support@example.com", 2, 1, 1),
+      insert.bind("report-read", "me@example.com", 3, 0, 1),
+      ...Array.from({ length: 51 }, (_, i) => insert.bind(`report-${i}`, "me@example.com", i + 4, 1, 0)),
+    ]);
+    const response = await worker.fetch(request("/api/messages?folder=all&q=quarter&mailbox=me%40example.com&unread=1&attachments=1"), app);
+    expect(await response.json()).toMatchObject({ messages: [{ id: "report-target" }], hasMore: false });
+  });
   it("scopes messages, unread counts and drafts to configured domains", async () => {
     const multi = { ...testEnv(), MAILBOX_ADDRESSES: `${env.MAILBOX_ADDRESSES},contact@second.example,team@second.example` };
     for (const address of ["me@example.com", "contact@second.example", "team@second.example"]) await receiveEmail(inbound(address), multi);
@@ -464,6 +497,72 @@ describe("inbound storage and reading", () => {
     expect(response.status).toBe(200);
     expect(await env.MAIL_DB.prepare("SELECT folder,starred,unread FROM messages WHERE id=?").bind(id).first()).toEqual({ folder: "archive", starred: 1, unread: 0 });
     expect((await worker.fetch(request(`/api/messages/${id}/raw`), testEnv())).status).toBe(200);
+  });
+});
+
+describe("personal calendar", () => {
+  const endpoint = "/api/calendar/events";
+  const eventPath = `${endpoint}/12345678-1234-4321-8000-000000000001`;
+  const event = {
+    title: "Studio visit", location: "Studio 2", notes: "<img src='https://example.net'>",
+    allDay: false, start: "2026-03-08T06:30:00.000Z", end: "2026-03-08T07:30:00.000Z", version: 0,
+  };
+  const list = (query: string) => worker.fetch(request(`${endpoint}?${query}`), testEnv());
+  const put = (changes: object = {}, path = eventPath) => worker.fetch(request(path, asJson("PUT", { ...event, ...changes })), testEnv());
+  const remove = (version: number) => worker.fetch(request(eventPath, asJson("DELETE", { version })), testEnv());
+
+  it("requires owner Access and same-origin changes for the calendar", async () => {
+    for (const path of ["/calendar", endpoint]) {
+      expect((await worker.fetch(request(path, {}, ""), testEnv())).status).toBe(401);
+      expect((await worker.fetch(request(path, {}, await signed("other@example.com")), testEnv())).status).toBe(403);
+    }
+    const crossOrigin = request(eventPath, asJson("PUT", event));
+    crossOrigin.headers.set("Origin", "https://different.example");
+    expect((await worker.fetch(crossOrigin, testEnv())).status).toBe(403);
+    expect((await worker.fetch(request(eventPath, asJson("DELETE", { version: 1 }), ""), testEnv())).status).toBe(401);
+  });
+
+  it("stores, retries, edits and deletes an event without sending any invitations", async () => {
+    const created = await put();
+    expect(created.status).toBe(201);
+    expect(await created.json()).toMatchObject({ event: { ...event, version: 1, id: eventPath.split("/").pop() } });
+    expect((await put()).status).toBe(200);
+    expect((await put({ title: "Conflicting create" })).status).toBe(409);
+    const update = { version: 1, title: "Visit moved" };
+    expect(await (await put(update)).json()).toMatchObject({ event: { version: 2 } });
+    expect((await put(update)).status).toBe(200);
+    expect((await put({ version: 1, title: "Stale edit" })).status).toBe(409);
+    const events = await list("from=2026-03-01&to=2026-04-01");
+    expect(events.headers.get("cache-control")).toContain("no-store");
+    expect(await events.json()).toMatchObject({ events: [{ ...event, title: update.title, version: 2 }], hasMore: false });
+    expect((await remove(1)).status).toBe(409);
+    expect((await remove(2)).status).toBe(200);
+    expect(await (await list("from=2026-03-01&to=2026-04-01")).json()).toEqual({ events: [], hasMore: false });
+    expect(queued).toHaveLength(0);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("includes overlapping events, respects DST boundaries and keeps all-day dates fixed", async () => {
+    await put({ start: "2026-03-08T04:00:00.000Z", end: "2026-03-08T05:00:00.000Z" });
+    await put({ title: "Late", start: "2026-03-09T03:00:00.000Z", end: "2026-03-09T05:00:00.000Z" }, `${endpoint}/${crypto.randomUUID()}`);
+    await put({ title: "Holiday", allDay: true, start: "2026-03-07", end: "2026-03-09" }, `${endpoint}/${crypto.randomUUID()}`);
+    await put({ title: "Tomorrow", allDay: true, start: "2026-03-09", end: "2026-03-10" }, `${endpoint}/${crypto.randomUUID()}`);
+    const events = await list("from=2026-03-08&to=2026-03-09&start=2026-03-08T05:00:00.000Z&end=2026-03-09T04:00:00.000Z");
+    expect(await events.json()).toMatchObject({ events: [{ title: "Holiday", allDay: true }, { title: "Late", allDay: false }] });
+  });
+
+  it("rejects missing or invalid dates, excessive ranges, invalid versions and oversized inputs", async () => {
+    for (const query of ["", "from=2026-02-30&to=2026-03-04", "from=2026-01-01&to=2027-01-01",
+      "from=2026-01-01&to=2026-01-03&start=2025-01-01T00:00:00.000Z"]) {
+      expect((await list(query)).status).toBe(400);
+    }
+    for (const invalid of [{ title: " " }, { allDay: "yes" }, { version: -1 }, { version: 1.1 }, { title: "a\nb" },
+      { notes: "a".repeat(4001) }, { location: [] }, { end: event.start }, { start: "2026-02-30T10:00:00.000Z" },
+      { end: "2026-03-08" }, { allDay: true, start: "2026-02-30", end: "2026-03-05" }, { invite: "other@example.com" }]) {
+      expect((await put(invalid)).status).toBe(400);
+    }
+    expect((await put({ notes: "a".repeat(33000) })).status).toBe(413);
+    expect((await remove(0)).status).toBe(400);
   });
 });
 

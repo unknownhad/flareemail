@@ -1,4 +1,40 @@
 /* Layout constraints are shared by light and dark palettes. */
+.sidebar { padding-top: 25px; }
+.sidebar .compose-button { margin: 24px 0; padding: 9px 16px; }
+.sidebar .nav-item { min-height: 36px; font-size: 13px; }
+.sidebar .section-label { font-size: 10px; margin-bottom: 7px; }
+.sidebar-bottom { padding-top: 20px; }
+.planned-services { padding-top: 12px; border-top: 1px solid var(--border); margin-bottom: 12px; }
+.sidebar .nav-count { font-size: 11px; font-variant-numeric: tabular-nums; }
+.sidebar .inbox-count { text-align: center; min-width: 25px; padding: 3px 7px; border-radius: 6px; font-weight: 700; }
+.topbar { height: 76px; }
+.workspace-heading { padding: 22px 0; }
+.workspace-heading > div { min-width: 0; }
+.workspace-heading h1 { margin: 0 0 6px; font-size: 29px; }
+.workspace-heading p { font-size: 13px; overflow-wrap: anywhere; }
+.inbox-stats { font-variant-numeric: tabular-nums; }
+.search-box input, .mailbox-filter select, .theme-control select, .quiet-button, .secondary-button { font-size: 12px; }
+.private-badge, .list-footer, .setup-banner, .compose-notice { font-size: 11px; }
+.workspace-footer { font-size: 10px; padding-block: 14px; }
+.list-toolbar { height: auto; min-height: 52px; flex-wrap: wrap; gap: 5px; padding: 8px 17px; }
+.list-toolbar .toolbar-actions { margin-left: auto; }
+.list-caption { gap: 8px; font-size: 12px; }
+.list-caption input { margin: 0 8px 0 0; }
+.filter-toggle {
+  border-radius: 6px; padding: 7px 10px; font-weight: 550; font-size: 12px;
+  display: inline-flex; gap: 6px; align-items: center; min-height: 32px;
+}
+.message-row :is(.message-snippet, .sender-name) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.message-sender .sender-name { min-width: 0; }
+.unread-label, .attachment-indicator { display: inline-flex; align-items: center; flex-shrink: 0; gap: 4px; font-size: 11px; }
+.attachment-indicator { font-weight: 500; }
+.message-row .unread-dot { width: 7px; height: 7px; flex-basis: 7px; }
+.mail-message-row .message-preview strong { font-weight: 400; }
+.reader-bottom { gap: 9px; }
+.reader-bottom .secondary-button { padding: 9px 12px; }
+.mail-message-row .message-meta .icon-button { padding: 4px; }
+.mail-message-row .message-meta { gap: 1px; }
+.message-meta .icon-button:focus-visible { outline-offset: 0; }
 .domain-label { max-width: 220px; min-width: 0; flex-shrink: 1; }
 .domain-label select {
   appearance: none; min-width: 0; max-width: 190px; width: 100%;
@@ -25,12 +61,12 @@
 }
 .message-select { align-items: flex-start; overflow: hidden; }
 .message-preview { min-width: 0; overflow: hidden; gap: 5px; }
-.message-sender { min-width: 0; font-size: 12px; line-height: 1.5; }
-.message-preview strong { font-size: 14px; line-height: 1.5; }
-.message-preview > span:last-child:not(.message-sender) { font-size: 12px; }
+.message-sender { min-width: 0; font-size: 13px; line-height: 1.45; }
+.message-preview strong { font-size: 15px; line-height: 1.4; }
+.message-preview > span:last-child:not(.message-sender), .message-snippet { font-size: 13px; }
 .unread-dot { flex: 0 0 5px; }
 .message-meta { min-width: 50px; max-width: 86px; }
-.message-meta time { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-size: 10px; }
+.message-meta time { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
 .reader-toolbar { min-height: 52px; height: auto; padding-top: 6px; padding-bottom: 6px; flex-wrap: wrap; }
 .reader-toolbar .toolbar-actions { flex-wrap: wrap; }
 .reader-header h2, .message-address-label, .sender-detail strong, .sender-detail span { overflow-wrap: anywhere; }
@@ -68,14 +104,44 @@
   .has-reader .mail-message-row .avatar { display: none; }
   .has-reader .message-preview strong { font-size: 13px; }
 }
+@media (max-height: 800px) {
+  .sidebar { padding-top: 16px; }
+  .sidebar .compose-button { margin: 16px 0; }
+  .sidebar .nav-item { min-height: 32px; }
+  .sidebar nav { gap: 2px; }
+  .workspace-heading { padding: 15px 0; }
+  .topbar { height: 64px; }
+}
 @media (max-width: 700px) {
+  .sidebar:not(.mobile-visible) { visibility: hidden; }
+  .private-badge { font-size: 0; }
+  .workspace-heading { gap: 8px; padding: 16px 0; }
+  .workspace-heading h1 { font-size: 24px; margin-bottom: 2px; }
+  .workspace-heading p { font-size: 12px; }
+  .mailbox-filter select { max-width: 112px; font-size: 11px; }
+  .list-toolbar { padding: 7px 10px; }
+  .list-caption { gap: 5px; }
+  .list-caption input { margin-right: 4px; }
+  .filter-toggle { font-size: 11px; padding: 7px; gap: 4px; }
+  .list-toolbar .toolbar-actions { gap: 2px; }
+  .list-toolbar .quiet-button { font-size: 11px; }
   .mail-message-row { padding: 14px 10px; gap: 8px; }
   .mail-message-row .avatar { flex-basis: 30px; min-width: 30px; width: 30px; height: 30px; font-size: 10px; }
   .message-select { gap: 9px; }
   .message-meta { min-width: 42px; max-width: 60px; }
-  .message-sender { font-size: 11px; }
-  .message-preview strong { font-size: 13px; }
+  .message-sender { font-size: 12px; }
+  .message-preview strong { font-size: 14px; }
+  .message-preview > span:last-child:not(.message-sender), .message-snippet { font-size: 12px; }
   .reader-expanded .reader-header, .reader-expanded .message-content { padding-left: 18px; padding-right: 18px; }
   .reader-expanded .reader-header h2 { font-size: 23px; }
   .message-safety { margin-left: 18px; margin-right: 18px; }
+}
+@media (max-width: 400px), (min-width: 1001px) and (max-width: 1200px) {
+  .unread-label { font-size: 0; gap: 0; }
+  .message-sender { gap: 5px; }
+}
+@media (max-width: 400px) {
+  .compose-footer { gap: 4px; }
+  .compose-footer .primary-button { padding-inline: 10px; }
+  .compose-footer .draft-save svg { display: none; }
 }

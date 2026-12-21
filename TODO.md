@@ -18,6 +18,9 @@ The default deployment should keep mail and application data in the owner's Clou
 - [x] New installer-created Access applications and owner policies use 24-hour sessions; document existing-app changes.
 - [x] Multi-domain navigation with scoped messages, counts, drafts and compose defaults.
 - [x] Full-width reading, bounded CID/data image previews and per-message external-image consent.
+- [x] Scoped unread and total Inbox counts, high-contrast unread rows, and combinable unread/attachment filters.
+- [x] Reply all, plain-text forwarding with manual reattachment, bulk archive and confirmed draft discard.
+- [x] Cloudflare-hosted personal calendar with month, selected-day and agenda views, event editing and creation from email.
 
 ## Before relying on it for important mail
 
@@ -49,7 +52,7 @@ Done when the UI and API produce the same results for documented queries, invali
 ## Mail organization and reading
 
 - [ ] Group conversations using Message-ID, In-Reply-To and References, with missing/malformed-header fallbacks. Do not merge unrelated mail just because subjects match.
-- [ ] Add reply-all and forward, with correct recipients, quoted content and explicit attachment handling.
+- [ ] Support optional selection of original attachments when forwarding and quoted text for HTML-only mail.
 - [ ] Add undo for reversible moves, broader keyboard navigation and a shortcut help screen. Page-scoped multi-select and bulk actions are available.
 - [ ] Add user-defined labels with multiple labels per message, nested labels and unread counts.
 - [ ] Add rules for applying labels, archiving, forwarding, starring and moving to spam. Preview matches before applying a rule to existing mail.
@@ -71,12 +74,12 @@ Done when the UI and API produce the same results for documented queries, invali
 
 ### Calendar hosted on Cloudflare
 
-There is no calendar backend in the app today. Build the local calendar before adding provider sync.
+Personal events are stored in D1. The calendar works without an external provider.
 
 - [ ] Show `.ics` invitations as event details: organizer, attendees, location, start/end time, time zone and recurrence. Parse calendar data as untrusted input.
-- [ ] Add day/week/month/agenda views and CRUD for calendars/events in D1, behind the same owner access checks as mail.
-- [ ] Handle all-day events, recurring series and exceptions, daylight-saving changes, updates and cancellations. Keep stable event UIDs.
-- [ ] Add Accept/Tentative/Decline and event creation from a message, with explicit confirmation before sending an RSVP or invitation.
+- [ ] Add a weekly time grid and multiple named calendars.
+- [ ] Handle recurring series and exceptions, organizer updates and cancellations. Keep stable event UIDs.
+- [ ] Add Accept/Tentative/Decline with explicit confirmation before sending an RSVP or invitation.
 - [ ] Add reminders through scheduled Workers/Queues, subject to the same permitted-use, quota and duplicate-send controls as email.
 - [ ] Import/export iCalendar files. Treat one-time import as import, not ongoing synchronization.
 - [ ] Decide whether CalDAV is worth maintaining. External calendar clients need a separate revocable authentication design; do not bypass Access with a shared permanent token.
@@ -134,4 +137,4 @@ Done when expired credentials do not affect email, reconnecting does not duplica
 - [ ] Investigate IMAP/POP/SMTP compatibility separately. A conventional inbound TCP mail service does not fit the current Workers HTTP/email-handler deployment and must not be presented as an all-Cloudflare feature without a supported design.
 - [ ] Choose a license, publish contribution/release guidance, and arrange an independent security review.
 
-Suggested order: backups and recovery, search and bulk actions, threads/reply-all/forward, draft attachments and contacts, invitation handling, then a local calendar and optional sync.
+Suggested order: backups and recovery, search and bulk actions, threads, draft attachments and contacts, invitation handling, then optional sync.

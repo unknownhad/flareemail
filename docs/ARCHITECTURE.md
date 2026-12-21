@@ -1,14 +1,17 @@
 # Code layout
 
-Mail handlers, storage operations and UI components are separate modules.
-Flare Calendar, Flare Calls, Flare Drive and Tasks are planned; their catalog
-entries are disabled. New services should have their own modules and storage.
+Mail and Flare Calendar share authentication and navigation. They have separate
+UI and API modules. Flare Calls, Flare Drive and Tasks are planned; their
+catalog entries are disabled.
 
 ## Boundaries
 
 ```text
 shared/services.ts       provider-neutral service catalog
+shared/calendar.ts       calendar event format and shared limits
 src/platform/            client shell, service navigation and shared UX
+src/MailPage.tsx          mailbox state, selection and refresh
+src/calendar/             calendar views, date conversion and shared event editor
 src/components/           reusable UI components
 src/MessageBody.tsx       mail-specific untrusted-content rendering
 worker/api.ts             authenticated API entry point and feature dispatch
@@ -86,10 +89,18 @@ work.
 
 ## Calendar and video calls
 
-Calendar should start as an owner-only, Cloudflare-backed feature using
-feature-owned D1 data and bounded iCalendar parsing. Invitation links and
-event descriptions are untrusted content. Do not auto-accept invitations or
-fetch arbitrary subscription URLs.
+`/calendar` loads the same Worker-served app as mail. The calendar uses
+`/api/calendar/events` behind the same Access and origin checks. D1's
+`calendar_events` table stores UTC timestamps for timed events and date-only
+strings for all-day events, with exclusive ends. The client supplies the
+visible date range and both local midnights as UTC instants, so daylight-saving
+changes can fall inside the range. Queries return overlapping events in pages
+of 200 across at most six weeks. Stable IDs and conditional version checks
+protect retries and prevent stale edits and deletes.
+
+The reader opens the same editor with the message subject as a suggested title.
+Calendar text is displayed as plain text. There is no calendar provider, mail
+queue job or automatic invitation handling.
 
 Video calls should be an adapter boundary, not a promise that the DNS
 orange-cloud proxy itself provides conferencing. A future implementation can
@@ -98,6 +109,11 @@ where enabled), while keeping room, participant and recording metadata in
 feature-owned storage. The UI should not depend directly on a vendor SDK.
 
 ## Mail privacy and spam
+
+`mail_counts` stores per-address folder totals and unread counts. Migration
+0003 backfills them and installs triggers for inserts, moves, read-state changes
+and deletes. The polling API sums those rows within the domain/address scope.
+The message filters apply before pagination and do not affect the folder totals.
 
 Spam rules are stored separately from messages and are evaluated at receipt
 for new mail. Exact sender and subject rules can move mail to Spam or reject it

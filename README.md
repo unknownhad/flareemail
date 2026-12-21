@@ -11,8 +11,10 @@ external SMTP service to maintain.
 - Inbox, sent mail, drafts, archive, starred messages, spam and trash.
 - Sidebar domain navigation and domain/address filters for messages, counts and drafts.
 - Search across sender names, sender addresses, subjects and indexed plain text.
-- Compose, reply, To/Cc/Bcc, attachments and original `.eml` downloads.
+- Compose, reply, reply all, plain-text forwarding, To/Cc/Bcc, attachments and original `.eml` downloads.
+- Unread and total Inbox counts, high-contrast unread markers, and combinable **Unread** and **Attachments** filters.
 - Read/unread, star, archive, spam and reversible Trash actions, including page-scoped bulk selection.
+- Flare Calendar with month and agenda views, private timed and all-day events, and **Add to calendar** from a message.
 - Split reading or a full-width panel with double-click and **Expand message**.
 - Light, dark and system themes.
 - Inbox refresh every ten seconds, and when you return to the tab or reconnect.
@@ -35,6 +37,10 @@ available yet. Select an image to view it full size.
 | Full-width reading in dark mode | Compose with multiple addresses |
 | --- | --- |
 | [![Flaremail dark-theme full-width reader displaying formatted example mail and a safe attached image](docs/screenshots/mail-02-reader-dark.png)](docs/screenshots/mail-02-reader-dark.png) | [![Flaremail compose window with example From, To and Cc addresses and an unsent draft](docs/screenshots/mail-03-compose.png)](docs/screenshots/mail-03-compose.png) |
+
+**Flare Calendar with the selected day's schedule**
+
+[![Month view of Flare Calendar with fictional timed and all-day events](docs/screenshots/mail-04-calendar.png)](docs/screenshots/mail-04-calendar.png)
 
 [Recreate these screenshots locally](docs/screenshots/README.md#mailbox).
 
@@ -92,15 +98,16 @@ Incoming mail -> Email Routing -> Worker
 Browser -> Access -> Worker: JWT, owner and origin checks -> UI/API -> D1 + R2
 
 Compose -> D1: send reservation -> R2: archive -> Queue -> Email Sending
+Calendar -> Access -> Worker -> D1: personal events
 ```
 
 Queues contain message IDs, not mail bodies. R2 has no public URL or bucket domain. The Worker checks authentication before serving the UI, API or downloads. `workers.dev` and preview URLs are disabled.
 
 This is not end-to-end encryption. Cloudflare and account administrators can access stored messages.
 
-Only Mail is implemented. Flare Calendar, Flare Calls, Flare Drive, Tasks and
-Google connections are planned. See the [code layout](docs/ARCHITECTURE.md)
-for module boundaries.
+Mail and Flare Calendar use the same Worker, Access policy and D1 database.
+Calendar requires no extra Cloudflare bindings or external account. See
+[usage](docs/USAGE.md#flare-calendar) and the [code layout](docs/ARCHITECTURE.md).
 
 ## Search
 
@@ -145,11 +152,14 @@ installation. The project has not had an independent security audit.
 
 `npm run dev` starts the local UI. `npm run dev:worker` uses the active private config and still requires Access authentication.
 
-After setup:
+For an existing installation, back up D1 and apply migrations **before**
+deploying the updated Worker. `0003_mail_counts.sql` initializes folder counts
+from your existing mail and keeps them updated. `0004_calendar.sql` creates
+the personal events table. The setup wizard runs migrations on new installs.
 
 ```sh
-npm run deploy
 npm run db:remote
+npm run deploy
 npm run verify:private -- https://inbox.example.com
 ```
 
@@ -157,7 +167,8 @@ Review migrations before running `db:remote`. Token-based CLI deployments need `
 
 ## Known limits
 
-- No conversation view, reply-all, forwarding UI, labels, general-purpose filters, contacts, calendar or scheduled sending yet.
+- No conversation view, labels, general-purpose rules, contacts or scheduled sending yet.
+- Forwarding quotes plain text. Reattach any files manually. Calendar supports one personal calendar; recurrence, invitations, reminders and provider sync are not implemented.
 - Spam rules support sender/subject matching now. Source-IP rules are stored for trusted future adapters only because the current email event does not expose a trusted source IP.
 - External images require per-view consent; the browser then contacts those servers directly, revealing IP/open information and potentially site cookies. Known trackers are filtered, but arbitrary images can still track. Other remote resources and active links stay blocked.
 - No IMAP/POP service, mail-history importer, multi-user hosting or offline cache.
