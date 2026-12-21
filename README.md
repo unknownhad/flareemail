@@ -2,9 +2,41 @@
 
 Private mail, calendar, files and document editing for your domains, running on Cloudflare.
 
+Flaremail is an independent project unrelated to similarly named mail apps. `flareemail` is the repository; `emailflare` is the legacy package name.
+
 Flaremail uses Workers, Email Routing, Email Sending, D1, R2, Queues and Access.
 It supports one owner with multiple addresses. There is no mail server or
 external SMTP service to maintain.
+
+## Before you route real mail
+
+**Coming from Gmail?** [Google confirmed on December 16, 2026](https://support.google.com/mail/answer/17101213?hl=en)
+that “Send as” will keep working for third-party addresses. The January 2027
+changes end Gmailify and POP fetching from other accounts in Gmail on the web.
+
+- **Receiving:** Changing MX affects the whole domain. Plan for existing mailboxes
+  before switching providers. Verify Cloudflare Email Routing's MX, SPF and DKIM
+  records, keeping one SPF record per hostname. Test owner-only access, then
+  [connect one address](docs/INSTALLER.md#5-connect-receiving-addresses) and check delivery.
+- **From addresses:** Sending is off by default. The owner can send only from
+  exact addresses in `MAILBOX_ADDRESSES`. [Enabling sending](docs/INSTALLER.md#6-enable-sending)
+  copies the **entire list** to the [binding's `allowed_sender_addresses`](https://developers.cloudflare.com/email-service/configuration/send-bindings/),
+  even if you've connected only one address for receiving.
+  A catch-all or forwarding rule grants no sending rights.
+- **Recipients and use:** Cloudflare Email Sending is in beta and permits
+  [transactional mail only](https://developers.cloudflare.com/email-service/reference/faq/).
+  Marketing is prohibited. Confirm your intended use qualifies. On
+  [Workers Free](https://developers.cloudflare.com/email-service/platform/pricing/),
+  you can send only to verified destinations in your account. Other recipients
+  require Workers Paid and available quota.
+- **Sending DNS:** Check other senders on the domain first: Cloudflare adds
+  `p=reject` if DMARC is absent. Onboard each sending domain with **Email preview**
+  off. Verify [Cloudflare's DNS records](https://developers.cloudflare.com/email-service/configuration/domains/):
+  MX and SPF at `cf-bounce`, DKIM at `cf-bounce._domainkey` and DMARC at `_dmarc`.
+  Send a test to an independent inbox and check SPF, DKIM and DMARC in the received headers.
+- **Export and recovery:** Open a message and choose **Export .eml**. For the
+  whole mailbox, [back up both D1 and private R2](#mailbox-export-and-backup)
+  and test recovery before relying on it.
 
 ## Features
 
@@ -26,8 +58,6 @@ external SMTP service to maintain.
 - Owner login through Cloudflare Access, with JWT verification in the Worker.
 - Sandboxed formatted email, bounded attached-image previews, and per-message consent before external images load. Scripts, active links and other remote resources remain blocked.
 - A local setup wizard with Cloudflare OAuth and API-token options.
-
-Cloudflare currently documents [Email Sending](https://developers.cloudflare.com/email-service/) as beta and [transactional-only](https://developers.cloudflare.com/email-service/reference/faq/). Marketing is prohibited. Check that your intended use is supported before enabling outbound mail. Sending to arbitrary recipients also requires a supported paid plan and quota.
 
 ## Screenshots
 
@@ -130,9 +160,7 @@ The [search tasks](TODO.md#search) cover operators, filters, result highlighting
 
 ## Configuration and credentials
 
-The repository is `flareemail`; the app is called Flaremail. Package names,
-resource names and `EMAILFLARE_*` settings retain Emailflare for compatibility
-with existing installations.
+Resource names and `EMAILFLARE_*` settings retain Emailflare for compatibility with existing installations.
 
 Private configuration, installation journals and routing snapshots are stored outside the checkout:
 
@@ -163,7 +191,7 @@ installation. The project has not had an independent security audit.
 
 `npm run dev` starts the local UI. `npm run dev:worker` uses the active private config and still requires Access authentication.
 
-For an existing installation, back up D1 and apply migrations **before**
+For an existing installation, [back up D1 and R2](#mailbox-export-and-backup) and apply migrations **before**
 deploying the updated Worker. `0003_mail_counts.sql` initializes folder counts
 from your existing mail and keeps them updated. `0004_calendar.sql` creates
 the personal events table. `0005_drive.sql` adds file metadata and deferred R2 cleanup.
@@ -192,13 +220,59 @@ Review migrations before running `db:remote`. Token-based CLI deployments need `
 - CID/data raster images support PNG, JPEG, GIF and WebP, up to 2 MiB and 16 megapixels each; CID previews total at most 8 MiB and message previews process at most 24 images. Other attachments can be downloaded or saved to Drive within its size limit.
 - Attachments are not malware-scanned. Spam classification and bounce/event handling are limited.
 - Provider acceptance does not mean delivery. An uncertain send is recorded as `send_unknown` and is not automatically resent.
-- Sent `.eml` files are local archives, not the final wire message generated by Cloudflare.
 
 Planned work and dependencies are tracked in [TODO.md](TODO.md).
 
-## Maintenance
+## Mailbox export and backup
 
-Back up both D1 and R2: a database export does not include message objects. Test restoration before relying on the mailbox for important mail. [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) covers database recovery, not R2.
+**Export .eml** downloads the original received message, including MIME attachments.
+For sent mail you get Flaremail's archived copy, which can differ from what
+Cloudflare delivered. There is no built-in bulk export or mailbox importer.
+
+For a manual backup, use a quiet period, let queued work finish and pause edits.
+D1 exports can temporarily block queries. The two stores are captured separately:
+
+- **D1 (`MAIL_DB`)** holds folders, read status, drafts, rules, calendar events
+  and the keys that link messages, attachments and Drive files to R2.
+- **Private R2 (`MAIL_BUCKET`)** holds message originals at `messages/<id>/original.eml`,
+  parsed bodies, attachment bytes, outgoing payloads and Drive files.
+
+For an installer deployment, confirm the [active instance](#configuration-and-credentials)
+and save its private configuration and deployed revision. Create a fresh encrypted
+backup directory outside the checkout. Configure an
+[rclone remote](https://developers.cloudflare.com/r2/examples/rclone/) named `r2`
+with read-only access to the mailbox bucket. Replace `YOUR_BUCKET` and the
+example paths, then run from the project directory:
+
+```sh
+node scripts/wrangler.mjs d1 export MAIL_DB --remote --compatibility sqlite3_cli_only --output /private/backup/mail.sql
+rclone copy r2:YOUR_BUCKET /private/backup/r2
+```
+
+Keep Wrangler's temporary download link private. The [SQLite CLI export](https://developers.cloudflare.com/api/d1/methods/export/)
+includes the FTS5 search index. To inspect it locally, use an FTS5-enabled
+SQLite CLI with a new database:
+
+```sh
+sqlite3 -bail /private/backup/mail.db ".read /private/backup/mail.sql"
+```
+
+Check that the database's R2 keys match the copied paths and open sample `.eml`
+files and attachments. Test recovery in isolation with sending disabled.
+
+- **Recent recovery:** [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)
+  overwrites D1 in place using up to 7 days of history on Workers Free or
+  30 days on Workers Paid. Restore missing R2 files separately under their original keys.
+- **Rebuilding from the archive:** D1 cannot import this dump directly. Apply
+  the matching migrations to an empty database. Transfer `messages` before
+  `attachments`, then `drafts`, `spam_rules`, `calendar_events`, `drive_files`,
+  `rate_limits` and `drive_cleanup`. Let the triggers rebuild `messages_fts`
+  and `mail_counts`. Restore the matching R2 files under their original keys.
+
+Forwarding covers incoming mail only. `npm run export:template` exports source code
+and excludes mailbox data.
+
+## Maintenance
 
 Monitor the main and dead-letter queues, parse failures, failed/unknown sends, forwarding failures and Cloudflare quotas. Keep the independent owner email protected with MFA.
 

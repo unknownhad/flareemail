@@ -150,7 +150,7 @@ In Cloudflare Email Service:
 1. Onboard each exact sending domain.
 2. Inspect SPF, DKIM, bounce-domain MX and DMARC changes.
 3. Check the impact on existing senders before changing DMARC or other shared records.
-4. Disable **Email preview** if you do not want additional sent-content previews.
+4. Disable **Email preview** on every sending domain. The installer checks this before enabling sending.
 5. Check quotas and provider status.
 
 In the wizard, acknowledge these requirements and type `ENABLE SENDING your-instance-name`. It checks enabled sender domains with previews off, backs up the private config, adds the sender allowlist and deploys. Domain onboarding and DNS changes remain dashboard steps.
