@@ -55,7 +55,7 @@ export function renderEmailContent(
     sources.set(key, { source, alt: (image.getAttribute("alt") || "Email image").slice(0, 200), tracker: trackingImage(image, source) });
     image.setAttribute("data-flare-image-id", key);
   });
-  let fragment: DocumentFragment;
+  let fragment: DocumentFragment | null;
   try {
     fragment = purifier.sanitize(message.body.html || "", {
       RETURN_DOM_FRAGMENT: true,
@@ -68,6 +68,13 @@ export function renderEmailContent(
       ALLOWED_URI_REGEXP: /^$/,
     });
   } finally { purifier.removeHook("uponSanitizeElement"); }
+
+  if (!fragment) {
+    fragment = document.createDocumentFragment();
+    const fallback = document.createElement("pre");
+    fallback.textContent = message.body.text || "The formatted message could not be displayed.";
+    fragment.appendChild(fallback);
+  }
 
   const inline = new Map<string, FullMessage["attachments"][number]>();
   let inlineBytes = 0;
