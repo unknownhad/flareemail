@@ -11,7 +11,7 @@ const names = [
   ...[0, 1].map((i) => `soffice.data.${i}.bin`),
 ];
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   define: { "import.meta.env.FLARE_OFFICE_WASM": JSON.stringify(enabled) },
   plugins: [react(), {
     name: "private-office-assets",
@@ -38,6 +38,7 @@ export default defineConfig({
   build: { outDir: "dist", sourcemap: false },
   server: {
     host: "127.0.0.1",
-    proxy: { "/api": "http://127.0.0.1:8787" },
+    // Browser tests must never fall through to a developer's Worker.
+    proxy: mode === "test" ? undefined : { "/api": "http://127.0.0.1:8787" },
   },
-});
+}));

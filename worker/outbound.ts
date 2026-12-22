@@ -73,9 +73,11 @@ export async function archiveOutbound(
 }
 
 export async function sendQueued(id: string, env: Env) {
+  // Finish the retriable R2 read before claiming delivery. Once 'sending'
+  // is recorded, a retry cannot tell whether the provider received the mail.
   const row = await env.MAIL_DB.prepare(
-    "UPDATE messages SET status='sending' WHERE id=? AND direction='outbound' AND status='queued' RETURNING *",
-  ).bind(id).first<MessageRow>();
+    "SELECT payload_key FROM messages WHERE id=? AND direction='outbound' AND status='queued'",
+  ).bind(id).first<Pick<MessageRow, "payload_key">>();
   if (!row) {
     // Never automatically repeat a send after a crash or ambiguous provider response.
     await env.MAIL_DB.prepare(
@@ -84,17 +86,21 @@ export async function sendQueued(id: string, env: Env) {
     return;
   }
   if (env.SENDING_ENABLED !== "true") {
-    await env.MAIL_DB.prepare("UPDATE messages SET status='send_failed',error_code='SENDING_DISABLED' WHERE id=?")
+    await env.MAIL_DB.prepare("UPDATE messages SET status='send_failed',error_code='SENDING_DISABLED' WHERE id=? AND status='queued'")
       .bind(id).run();
     return;
   }
   const stored = row.payload_key && await env.MAIL_BUCKET.get(row.payload_key);
   if (!stored) {
-    await env.MAIL_DB.prepare("UPDATE messages SET status='send_failed',error_code='PAYLOAD_MISSING' WHERE id=?")
+    await env.MAIL_DB.prepare("UPDATE messages SET status='send_failed',error_code='PAYLOAD_MISSING' WHERE id=? AND status='queued'")
       .bind(id).run();
     return;
   }
   const payload = await stored.json<OutboundMessage>();
+  const claim = await env.MAIL_DB.prepare(
+    "UPDATE messages SET status='sending' WHERE id=? AND direction='outbound' AND status='queued' RETURNING id",
+  ).bind(id).first();
+  if (!claim) return;
   let result: { messageId: string };
   try {
     result = await env.EMAIL.send(payload);

@@ -6,8 +6,10 @@ import { driveLimit, drivePartSize, type DriveFile } from "../shared/drive";
 import type { Draft, FullMessage } from "../src/types";
 import type { CalendarEvent } from "../shared/calendar";
 import { PNG_BASE64, PNG_DATA_URL } from "./image-fixture";
+import { captureUploads } from "./browser-uploads";
 
 async function fixtures(page: Page, sendingEnabled = true, html = '<p>Safe content</p><script>parent.alert(1)</script><img src="https://tracker.example/pixel"><a href="https://tracker.example/link">External link</a><form action="https://tracker.example/post"><input name="secret"></form>') {
+  await captureUploads(page);
   const errors: string[] = [];
   const network: string[] = [];
   const sends: string[] = [];
@@ -142,7 +144,9 @@ async function fixtures(page: Page, sendingEnabled = true, html = '<p>Safe conte
         data = { ...full, ...message };
       }
     } else if (url.pathname === "/api/drafts") {
-      data = { drafts: saved.filter((value) => inScope(value.from)) };
+      const offset = Number(url.searchParams.get("offset"));
+      const scoped = saved.filter((value) => inScope(value.from));
+      data = { drafts: scoped.slice(offset, offset + 50), hasMore: scoped.length > offset + 50 };
     } else if (url.pathname.startsWith("/api/drafts/") && request.method() === "PUT") {
       saved.push({ ...request.postDataJSON(), updatedAt: Date.now() });
     } else if (url.pathname.startsWith("/api/drafts/") && request.method() === "DELETE") {
@@ -1080,6 +1084,19 @@ test("Phone document editing starts at actual size and keeps the caret in view a
   expect(state.errors).toEqual([]);
 });
 
+test("an unavailable desktop engine lets the user switch to a working web editor", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.route("**/office-engine/**", (route) => route.fulfill({ status: 503 }));
+  await page.goto("/office/edit?new=odt&desktop=1");
+  await expect(page.getByRole("alert")).toContainText(/unavailable|cannot start|needs more memory/);
+  await expect(page.getByRole("button", { name: "Save to Drive" })).toBeDisabled();
+  await page.getByRole("link", { name: "Use web editor" }).click();
+  await expect(page).toHaveURL(/\/office\/edit\?new=docx$/);
+  await expect(page.getByRole("button", { name: "Save to Drive" })).toBeEnabled({ timeout: 15000 });
+  expect(state.files.size).toBe(0);
+  expect(state.errors).toEqual([]);
+});
+
 if (existsSync(".wrangler/flare-office-v1")) {
   // Inspect only the generated test document. Check actual edits, not just
   // a successful ZIP export or the presence of an empty content.xml entry.
@@ -1091,7 +1108,7 @@ if (existsSync(".wrangler/flare-office-v1")) {
     return inflateRawSync(body.subarray(data), { maxOutputLength: 1024 * 1024 }).toString();
   }
   for (const type of ["odt", "ods", "odp"]) {
-    test(`LibreOffice WASM creates, saves and reopens a real ${type} file`, async ({ page }) => {
+    test(`LibreOffice WASM creates, saves and reopens a real ${type} file`, { tag: "@desktop-wasm" }, async ({ page }) => {
       test.setTimeout(120000);
       const state = await fixtures(page);
       await page.goto(`/office/edit?new=${type}&desktop=1`);
@@ -1351,7 +1368,7 @@ test("external images require consent, omit referrers, and keep known trackers b
   await context.addCookies([{ name: "sender_session", value: "synthetic", domain: "images.example.net", path: "/", secure: true, sameSite: "None" }]);
   const loaded: { url: string; headers: Record<string, string>; frame: string }[] = [];
   await page.route("https://images.example.net/**", async (route) => {
-    loaded.push({ url: route.request().url(), headers: route.request().headers(), frame: route.request().frame().url() });
+    loaded.push({ url: route.request().url(), headers: await route.request().allHeaders(), frame: route.request().frame().url() });
     await route.fulfill({ contentType: "image/png", body: Buffer.from(PNG_BASE64, "base64") });
   });
   await page.goto("/");
@@ -1360,13 +1377,21 @@ test("external images require consent, omit referrers, and keep known trackers b
   await expect(page.getByRole("button", { name: "Load external images", exact: true })).toBeVisible();
   const frame = page.frameLocator('iframe[title="Isolated email content"]');
   await expect(frame.getByText("External image blocked: Newsletter banner", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Your browser may send cookies/)).toBeVisible();
   expect(loaded).toHaveLength(0);
   await page.getByRole("button", { name: "Load external images", exact: true }).click();
   const image = frame.getByRole("img", { name: "Newsletter banner" });
   await expect.poll(() => image.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBe(4);
   expect(loaded).toHaveLength(1);
   expect(loaded[0].frame).toBe("about:srcdoc");
-  expect(await frame.locator("body").evaluate(() => (window as Window & { credentialless?: boolean }).credentialless)).toBe(true);
+  const iframe = page.locator('iframe[title="Isolated email content"]');
+  await expect(iframe).toHaveAttribute("sandbox", "");
+  await expect(iframe).toHaveAttribute("referrerpolicy", "no-referrer");
+  // Firefox and WebKit don't implement credentialless frames. All engines
+  // require consent and warn that third-party cookies may be sent.
+  if (await iframe.evaluate((element) => "credentialless" in element)) {
+    expect(await frame.locator("body").evaluate(() => (window as Window & { credentialless?: boolean }).credentialless)).toBe(true);
+  }
   expect(loaded[0].headers.referer).toBeUndefined();
   expect(loaded[0].headers.authorization).toBeUndefined();
   expect(loaded[0].headers["cf-access-jwt-assertion"]).toBeUndefined();
@@ -1844,7 +1869,10 @@ test("mobile navigation, compose and reading fit the viewport", async ({ page })
   await page.getByRole("button", { name: "Open navigation" }).click();
   await page.getByRole("button", { name: /^Compose/ }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
-  expect(await page.getByRole("dialog").evaluate((element) => element.getBoundingClientRect().width <= innerWidth)).toBe(true);
+  // clientWidth and innerWidth use the same integer CSS pixels, even at
+  // fractional desktop scaling. Check for clipped content inside as well.
+  expect(await page.getByRole("dialog").evaluate((element) =>
+    element.clientWidth <= innerWidth && element.scrollWidth <= element.clientWidth)).toBe(true);
   await page.screenshot({ path: "test-results/mailbox-mobile.png", fullPage: true });
   expect(state.errors).toEqual([]);
 });

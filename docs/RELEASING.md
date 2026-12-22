@@ -56,7 +56,8 @@ private repos need a supported paid plan.
   metadata. No license is selected automatically.
 - [ ] Review the complete diff, staged objects, reachable Git history,
   author/committer metadata and image contents for private data.
-- [ ] Run `npm ci`, `npm run check`, `npm run test:browser`, `npm audit`,
+- [ ] Follow the [local checks](../CONTRIBUTING.md#local-checks), including the
+  optional Office runtime, `npm run check`, `npm run test:browser:all`, `npm audit`,
   `npm run scan:public`, `npm run scan:public -- --staged` and
   `npm run scan:history`. Pattern scanning is not a complete secret detector.
   In PR CI, the history scanner verifies the temporary merge's checkout SHA,

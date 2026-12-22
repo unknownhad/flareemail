@@ -53,7 +53,8 @@ Flaremail is a single-user beta for domains you own.
   Compose, use the drive icon to search Drive and attach a copy, or the
   paperclip to choose local files. Sending shares the bytes in the message;
   recipients get no access to Drive. Attach up to ten files totaling 10 MiB.
-- **Save draft** keeps the recipients and text in D1. Use **Discard draft**
+- **Save draft** keeps the recipients and text in D1. Drafts are listed
+  newest first, 50 per page. Use **Next page** to find older drafts. Use **Discard draft**
   in the compose window and confirm to permanently remove an unwanted draft.
 - Add sender or subject rules from **Spam rules**. A rule can move matching
   mail to Spam or reject it before storage. Source-IP rules only apply when a
@@ -195,8 +196,10 @@ before deploying (see the [upgrade steps](../README.md#development-and-deploymen
 
 The desktop engine runs locally in a cross-origin isolated tab. Expect
 about 81 MiB of downloads per full editor launch and at least 1 GiB of
-browser memory. Use a recent desktop browser with SharedArrayBuffer and
-DecompressionStream. The editor canvas scrolls on narrow screens. Finish
+browser memory. Use a recent desktop Chromium browser with SharedArrayBuffer and
+DecompressionStream. Firefox can report clipboard errors and WebKit can stall
+during startup. Choose **Switch to web editor** while loading or **Use web
+editor** after an error. The editor canvas scrolls on narrow screens. Finish
 cell edits with Enter. Use the top **Save** button or Ctrl/Cmd+S for Drive;
 the desktop File menu works in a temporary browser filesystem. Desktop
 LibreOffice has no Drive autosave.

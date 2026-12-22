@@ -1,7 +1,7 @@
 import { HttpError, json, readJson } from "../security";
 import type { Env } from "../types";
 import { validId, validateSend } from "../validation";
-import { mailboxFilter } from "./common";
+import { mailboxFilter, pageOffset } from "./common";
 
 export async function handleDrafts(request: Request, env: Env): Promise<Response | undefined> {
   const url = new URL(request.url);
@@ -10,10 +10,12 @@ export async function handleDrafts(request: Request, env: Env): Promise<Response
   if (pathname === "/api/drafts" && method === "GET") {
     const scope = mailboxFilter(url, env, "json_extract(payload_json,'$.from')");
     const { results } = await env.MAIL_DB.prepare(
-      `SELECT * FROM drafts${scope.where.length ? ` WHERE ${scope.where.join(" AND ")}` : ""} ORDER BY updated_at DESC LIMIT 100`,
-    ).bind(...scope.params).all();
+      `SELECT * FROM drafts${scope.where.length ? ` WHERE ${scope.where.join(" AND ")}` : ""}
+       ORDER BY updated_at DESC,id DESC LIMIT 51 OFFSET ?`,
+    ).bind(...scope.params, pageOffset(url)).all();
     return json({
-      drafts: results.map((draft) => ({
+      hasMore: results.length > 50,
+      drafts: results.slice(0, 50).map((draft) => ({
         id: draft.id,
         updatedAt: draft.updated_at,
         ...JSON.parse(String(draft.payload_json)),

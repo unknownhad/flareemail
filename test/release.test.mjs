@@ -220,10 +220,27 @@ test("CI pins actions, uses unprivileged PRs and runs privacy and browser checks
   assert.equal(actions.length, 2);
   assert.deepEqual([...actions].sort(), policy.allowedActions.patterns_allowed);
   for (const action of actions) assert.match(action, /^actions\/(?:checkout|setup-node)@[a-f0-9]{40}$/);
-  for (const expected of ["contents: read", "persist-credentials: false", "fetch-depth: 0", "name: verify", "npm run scan:public", "npm run scan:history", "npm run check", "npm run test:browser", "npm audit"]) {
+  for (const expected of ["contents: read", "persist-credentials: false", "fetch-depth: 0", "name: verify",
+    "npm run scan:public", "npm run scan:public -- --staged", "npm run scan:history", "npm run check", "npm audit --audit-level=high"]) {
     assert.ok(workflow.includes(expected), expected);
   }
-  assert.doesNotMatch(workflow, /pull_request_target|secrets\.|write-all|contents:\s*write|npm run deploy|upload-artifact/);
+  assert.doesNotMatch(workflow, /pull_request_target|secrets[.[]|write-all|:\s*write\b|deploy|db:remote|--remote|wrangler|upload-artifact|continue-on-error/);
+});
+
+test("every CI suite gates verify, including the desktop engine and cross-browser tests", async () => {
+  const workflow = await readFile(resolve(root, ".github/workflows/check.yml"), "utf8");
+  const [checks, verify] = workflow.split(/\n  verify:\s*\n/);
+  assert.match(checks, /fail-fast: false/);
+  assert.match(checks, /suite: \[source, chromium, firefox, webkit\]/);
+  assert.match(checks, /if: matrix\.suite == 'chromium'\s+run: \|\s+npm run office:prepare -- --download\s+npm run build/);
+  assert.ok(checks.includes("npx playwright install --with-deps ${{ matrix.suite }}"));
+  assert.ok(checks.includes("npm run test:browser:all -- --project=${{ matrix.suite }}"));
+  assert.match(verify, /needs: checks\s+if: always\(\)/);
+  assert.ok(verify.includes('test "${{ needs.checks.result }}" = success'));
+  const { scripts } = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
+  assert.equal(scripts["test:browser:all"], "playwright test");
+  assert.equal(scripts.check, "npm run typecheck && npm test && npm run build");
+  assert.equal(scripts.test, "vitest run && npm run test:installer && npm run test:release");
 });
 
 test("commit metadata accepts example/noreply attribution but flags personal email and embedded credentials", () => {

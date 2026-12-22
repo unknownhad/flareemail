@@ -9,6 +9,14 @@ export const SUMMARY_COLUMNS = `id,mailbox,direction,folder,status,from_address,
 
 export { FOLDERS };
 
+export function pageOffset(url: URL) {
+  const offset = Number(url.searchParams.get("offset") || 0);
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1000000) {
+    throw new HttpError(400, "Invalid offset.");
+  }
+  return offset;
+}
+
 export function mailboxFilter(url: URL, env: Env, column: "mailbox" | "json_extract(payload_json,'$.from')" = "mailbox") {
   const addresses = mailboxAddresses(env);
   const domain = (url.searchParams.get("domain") || "").trim().toLowerCase();

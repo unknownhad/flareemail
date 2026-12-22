@@ -25,19 +25,34 @@ Local hooks and CODEOWNERS alone cannot prevent a push. See
 
 ## Local checks
 
-Use Node.js 24+ and a clean `npm ci`, then run:
+Use Node.js 24+ and a clean `npm ci`. To reproduce the full CI suite:
 
 ```sh
-npm run check
-npm run test:browser
 npm run scan:public
+npm run scan:public -- --staged
 npm run scan:history
+npm run check
 npm audit
+npx playwright install --with-deps chromium firefox webkit
+npm run office:prepare -- --download
+npm run build
+npm run test:browser:all
 ```
 
-Browser tests require Chromium (`npx playwright install chromium`); on Windows
-they use Microsoft Edge. Tests use local resources, synthetic messages and
-mock providers. Do not deploy or connect live mail to reproduce an issue.
+`npm run test:browser` runs Chromium alone (Microsoft Edge on Windows).
+For one other browser, use e.g. `npm run test:browser:all -- --project=webkit`.
+Playwright starts its own Vite server on `127.0.0.1:5174` with the local
+Worker proxy disabled. The integration tests use disposable Miniflare D1 and
+R2 storage, synthetic messages and mock delivery. Do not connect live mail.
+
+The required `verify` status combines the source, Chromium, Firefox and
+WebKit jobs. Each browser tests the standard editor and recovery when the
+optional desktop engine is unavailable. Chromium also runs the three
+LibreOffice save/reopen tests with the verified runtime. Without the
+[preparation step](docs/USAGE.md#enabling-the-office-engine), these three
+tests are absent. Preparation also enables the runtime for later builds in
+that checkout; `npm run office:prepare -- --remove` removes it.
+CI has read-only permissions and no deployment step or Cloudflare credentials.
 
 ## Privacy and security
 

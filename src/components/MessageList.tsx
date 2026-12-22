@@ -50,6 +50,7 @@ export default function MessageList({
   const closeMenu = useCallback(() => setContext(undefined), []);
   const selectedIds = messages.filter((message) => checked.includes(message.id)).map((message) => message.id);
   const allChecked = messages.length > 0 && selectedIds.length === messages.length;
+  const count = viewingDrafts ? drafts.length : messages.length;
   const filtering = !viewingDrafts && (filters.unread || filters.attachments);
 
   useEffect(() => {
@@ -198,10 +199,10 @@ export default function MessageList({
         </div>}
     </div>
     <footer className="list-footer">
-      <span>{viewingDrafts ? `${drafts.length} drafts` : `${messages.length ? offset + 1 : 0}–${offset + messages.length} messages`}</span>
+      <span>{count ? `${offset + 1}–${offset + count}` : "0"} {viewingDrafts ? "drafts" : "messages"}</span>
       <span className="pagination">
         {offset > 0 && <button className="icon-button" aria-label="Previous page" onClick={onPrevious}><ArrowLeft size={15} /></button>}
-        {hasMore && !viewingDrafts && <button className="icon-button" aria-label="Next page" onClick={onNext}><ArrowRight size={15} /></button>}
+        {hasMore && <button className="icon-button" aria-label="Next page" onClick={onNext}><ArrowRight size={15} /></button>}
       </span>
       {!viewingDrafts && <button className="quiet-button density-control" aria-pressed={compact} onClick={() => {
         setCompact(!compact);

@@ -264,6 +264,54 @@ test("receiving refuses stale previews or unsafe existing routes", async (t) => 
   assert.equal(f.data.calls.filter((c) => c.method !== "GET").length, mutations);
 });
 
+test("a partial routing change records the first alias and retries only the unfinished one", async (t) => {
+  const f = await fixture(t);
+  await deploy(f);
+  const original = f.mail.api;
+  const confirm = `CONNECT ${base.name}`;
+  const plan = await f.mail.planRoutes(base.name, base.addresses, true);
+  const catchAll = copy(f.data.catchAll);
+  f.mail.api = async (path, method, body) => {
+    if (method === "POST" && body.matchers?.[0].value === base.addresses[1]) throw new Error("Routing unavailable");
+    return original(path, method, body);
+  };
+  await assert.rejects(f.mail.applyRoutes(plan.id, confirm, true), /Routing unavailable/);
+  await assert.rejects(f.mail.applyRoutes(plan.id, confirm, true), /preview expired/);
+  const dir = instanceDir(base.name, f.home);
+  const snapshots = (await readdir(dir)).filter((name) => name.startsWith("routing-before-"));
+  assert.equal(snapshots.length, 1);
+  const snapshot = await readJson(join(dir, snapshots[0]));
+  assert.deepEqual(snapshot.states[0].rules, []);
+  assert.deepEqual(snapshot.applied, [{ address: base.addresses[0], zoneId, id: f.data.rules[0].id }]);
+  f.mail.api = original;
+  const retry = await f.mail.planRoutes(base.name, base.addresses, true);
+  assert.deepEqual(retry.changes.map((item) => item.action), ["unchanged", "create exact alias"]);
+  await f.mail.applyRoutes(retry.id, confirm, true);
+  assert.deepEqual(f.data.rules.map((rule) => rule.matchers[0].value), base.addresses);
+  assert.deepEqual(f.data.catchAll, catchAll);
+  assert.equal(f.data.calls.filter((c) => c.method !== "GET" && c.path.includes("/email/routing/rules")).length, 2);
+});
+
+test("a failed migration stops setup before build, Worker creation or hostname attachment", async (t) => {
+  const f = await fixture(t);
+  const original = f.installation.command;
+  f.installation.command = async (args, options) => {
+    if (args[0] === "d1") throw new Error("Migration interrupted");
+    return original(args, options);
+  };
+  await assert.rejects(deploy(f), /Migration interrupted/);
+  assert.deepEqual(f.commands, []);
+  assert.deepEqual(f.data.workers, []);
+  assert.deepEqual(f.data.domains, []);
+  const [db] = f.data.databases;
+  f.installation.command = original;
+  await deploy(f);
+  assert.deepEqual(f.data.databases, [db]);
+  assert.equal(f.data.buckets.length, 1);
+  assert.equal(f.data.queues.length, 2);
+  assert.deepEqual(f.commands.map(({ args }) => args[0]), ["d1", "build", "deploy"]);
+});
+
 test("anonymous exposure prevents route cutover", async (t) => {
   const f = await fixture(t);
   await deploy(f);

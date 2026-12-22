@@ -42,12 +42,13 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
   const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (query === debouncedQuery) return;
     const timer = window.setTimeout(() => {
       setDebouncedQuery(query);
       setOffset(0);
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [query]);
+  }, [query, debouncedQuery]);
 
   useEffect(() => {
     if (!toast) return;
@@ -72,7 +73,7 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
     setError("");
     const { signal } = controller;
     const params = new URLSearchParams({ folder: debouncedQuery ? "all" : folder, offset: String(offset) });
-    const scope = new URLSearchParams();
+    const scope = new URLSearchParams({ offset: String(offset) });
     if (domain) { params.set("domain", domain); scope.set("domain", domain); }
     if (debouncedQuery) params.set("q", debouncedQuery);
     if (mailbox) { params.set("mailbox", mailbox); scope.set("mailbox", mailbox); }
@@ -85,20 +86,29 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
       setDrafts([]);
       setHasMore(false);
     }
+    function acceptPage(count: number, more: boolean) {
+      if (signal.aborted) return false;
+      if (offset && !count) {
+        setOffset((value) => Math.max(0, value - 50));
+        return false;
+      }
+      setHasMore(more);
+      return true;
+    }
     const load = folder === "drafts" && !debouncedQuery
-      ? api<{ drafts: Draft[] }>(`/api/drafts?${scope}`, { signal }).then((value) => {
-        if (!signal.aborted) setDrafts(value.drafts);
+      ? api<{ drafts: Draft[]; hasMore: boolean }>(`/api/drafts?${scope}`, { signal }).then((value) => {
+        if (!Array.isArray(value?.drafts) || value.drafts.some((draft) =>
+          !draft?.id || typeof draft.text !== "string" || typeof draft.subject !== "string" ||
+          ![draft.to, draft.cc, draft.bcc].every(Array.isArray))) {
+          throw new Error("The mailbox returned an invalid draft list. Try again to reload your drafts.");
+        }
+        if (acceptPage(value.drafts.length, value.hasMore)) setDrafts(value.drafts);
       })
       : api<{ messages: MailSummary[]; hasMore: boolean }>(`/api/messages?${params}`, { signal }).then((value) => {
         if (!Array.isArray(value.messages)) throw new Error("The mailbox returned an invalid message list. Reload to reconnect.");
-        if (!signal.aborted) {
-          if (offset && !value.messages.length) {
-            setOffset((value) => Math.max(0, value - 50));
-            return;
-          }
+        if (acceptPage(value.messages.length, value.hasMore)) {
           messagesRef.current = value.messages;
           setMessages(value.messages);
-          setHasMore(value.hasMore);
         }
       });
     load.catch((err) => {

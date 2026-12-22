@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CalendarDays, CalendarPlus, Check, Copy, ExternalLink, Link2, Mail, Video } from "lucide-react";
 import Workspace, { type PageProps } from "../platform/Workspace";
 import { useCalendar } from "../calendar/CalendarPage";
@@ -20,11 +20,19 @@ export default function CallsPage({ session, sessionError, refresh, onRefresh }:
   const [schedule, setSchedule] = useState("");
   const [compose, setCompose] = useState<{ subject: string; text: string }>();
   const [notice, setNotice] = useState("");
-  const today = localDay();
+  const [now, setNow] = useState(Date.now);
+  const today = localDay(new Date(now));
   const to = shiftDay(today, 31);
   const params = new URLSearchParams({ from: today, to, start: new Date(`${today}T00:00`).toISOString(), end: new Date(`${to}T00:00`).toISOString() });
   const { events, error, loading } = useCalendar(params.toString(), refresh);
-  const calls = events.filter((event) => roomLink(event.location) && (event.allDay || Date.parse(event.end) > Date.now()));
+  const calls = events.filter((event) => roomLink(event.location) && (event.allDay || Date.parse(event.end) > now));
+  // Recompute on the next meeting end or local midnight without polling the API.
+  const nextChange = calls.reduce((next, event) => event.allDay ? next : Math.min(next, Date.parse(event.end)),
+    new Date(`${shiftDay(today, 1)}T00:00`).getTime());
+  useEffect(() => {
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(0, nextChange - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [nextChange, refresh]);
   const link = roomLink(query, true);
   const create = () => { setRoom(newRoom()); setCopy(""); setNotice(""); };
   const plan = () => setSchedule(room || newRoom());

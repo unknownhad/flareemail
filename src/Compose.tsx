@@ -93,9 +93,9 @@ export default function Compose({ initial, initialAttachment, notice, session, d
       const result = await api<{ status: string }>("/api/send", {
         method: "POST", headers: { "Idempotency-Key": sendKey }, body: form,
       });
-      if (["send_failed", "send_unknown", "preparing"].includes(result.status)) {
+      if (result?.status !== "queued" && result?.status !== "accepted") {
         uncertain.current = true;
-        setError("This send is failed, uncertain, or incomplete. Check Sent and Cloudflare logs before starting a new send; this attempt was not queued again.");
+        setError("Could not confirm this send. Check Sent before retrying or starting a new message. A retry uses the same send key.");
         return;
       }
       dirty.current = false;

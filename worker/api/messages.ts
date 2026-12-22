@@ -1,7 +1,7 @@
 import { downloadHeaders, HttpError, json, readJson } from "../security";
 import type { Env } from "../types";
 import { searchQuery, validId } from "../validation";
-import { FOLDERS, SUMMARY_COLUMNS, mailboxFilter, messageRow, summary } from "./common";
+import { FOLDERS, SUMMARY_COLUMNS, mailboxFilter, messageRow, pageOffset, summary } from "./common";
 import { inlineImage } from "./inline-images";
 
 export async function handleMessages(request: Request, env: Env): Promise<Response | undefined> {
@@ -40,6 +40,9 @@ export async function handleMessages(request: Request, env: Env): Promise<Respon
   const opening = match[2] === "open" && method === "POST";
   if ((!match[2] && method === "GET") || opening) {
     const content = row.content_key && await env.MAIL_BUCKET.get(row.content_key);
+    // A pending message can have no body yet. An indexed body that went
+    // missing is a read failure: keep the unread flag and allow a retry.
+    if (row.content_key && !content) throw new HttpError(503, "Message content unavailable. Please try again.");
     const body = content ? await content.json() : { text: "", html: "" };
     const { results: attachments } = await env.MAIL_DB.prepare(
       "SELECT id,filename,content_type,size,content_id FROM attachments WHERE message_id=? ORDER BY id",
@@ -99,15 +102,10 @@ async function listMessages(url: URL, env: Env) {
     params.push(query);
   }
 
-  const offset = Number(url.searchParams.get("offset") || 0);
-  if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1000000) {
-    throw new HttpError(400, "Invalid offset.");
-  }
-
   const { results } = await env.MAIL_DB.prepare(
     `SELECT ${SUMMARY_COLUMNS} FROM messages WHERE ${where.join(" AND ")}
-     ORDER BY received_at DESC,id DESC LIMIT 51 OFFSET ?`,
-  ).bind(...params, offset).all();
+      ORDER BY received_at DESC,id DESC LIMIT 51 OFFSET ?`,
+  ).bind(...params, pageOffset(url)).all();
   return json({ messages: results.slice(0, 50).map(summary), hasMore: results.length > 50 });
 }
 

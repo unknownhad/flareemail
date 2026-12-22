@@ -178,15 +178,18 @@ Instance files contain addresses, account/resource IDs and Access settings, but 
 ## Development and deployment
 
 ```sh
-npm run check          # TypeScript, backend/installer tests and build
-npm run test:browser   # Mailbox and installer browser tests
+npm run check          # TypeScript, Worker, installer and release tests, build
+npm run test:browser   # Workspace and installer in Chromium (Edge on Windows)
+npm run test:browser:all  # Chromium, Firefox and WebKit
 npm run scan:public    # Source and Git index privacy checks
 npm run scan:history   # Reachable historical files and commit metadata
 npm audit
 ```
 
-Tests use local Worker resources and example messages; sending and provisioning
-APIs are mocked. Test login, delivery and backup restoration on your own
+See [local checks](CONTRIBUTING.md#local-checks) for browser installation and
+the optional LibreOffice tests. GitHub Actions runs these checks without
+deploying. Tests use local Worker resources and example messages; sending and
+provisioning APIs are mocked. Test login, delivery and backup restoration on your own
 installation. The project has not had an independent security audit.
 
 `npm run dev` starts the local UI. `npm run dev:worker` uses the active private config and still requires Access authentication.

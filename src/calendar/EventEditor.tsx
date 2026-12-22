@@ -4,7 +4,7 @@ import { downloadCalendar } from "./ical";
 import { newRoom, roomLink } from "../calls/meet";
 import { eventLimits, isDay, type CalendarEvent } from "../../shared/calendar";
 import { api, jsonRequest } from "../api";
-import { localDay, localInstant, localTime, shiftDay, timeZone } from "./dates";
+import { localDate, localDay, localInstant, localTime, shiftDay, timeZone } from "./dates";
 
 type EditorProps = {
   day: string;
@@ -27,6 +27,7 @@ function initialFields(day: string, event?: CalendarEvent, initialTitle = "", in
     startDay: event?.allDay ? event.start : localDay(start),
     endDay: event?.allDay ? shiftDay(event.end, -1) : localDay(end),
     startTime: localTime(start), endTime: localTime(end),
+    endInstant: end.toISOString(),
   };
 }
 
@@ -48,14 +49,15 @@ export default function EventEditor({ day, event, initialTitle, initialLocation,
   }, []);
 
   function moveStart(startDay: string, startTime: string) {
-    const previous = new Date(`${form.startDay}T${form.startTime}`);
-    const end = new Date(`${form.endDay}T${form.endTime}`);
-    const next = new Date(`${startDay}T${startTime}`);
+    const original = event?.allDay ? undefined : event?.start;
+    const previous = localDate(form.startDay, form.startTime, original);
+    const end = localDate(form.endDay, form.endTime, form.endInstant);
+    const next = localDate(startDay, startTime, original);
     if (form.allDay) {
       setForm({ ...form, startDay, endDay: form.endDay === form.startDay || form.endDay < startDay ? startDay : form.endDay });
     } else if (Number.isFinite(next.getTime()) && end > previous) {
       const finish = new Date(next.getTime() + end.getTime() - previous.getTime());
-      setForm({ ...form, startDay, startTime, endDay: localDay(finish), endTime: localTime(finish) });
+      setForm({ ...form, startDay, startTime, endDay: localDay(finish), endTime: localTime(finish), endInstant: finish.toISOString() });
     } else setForm({ ...form, startDay, startTime });
   }
 
@@ -81,7 +83,7 @@ export default function EventEditor({ day, event, initialTitle, initialLocation,
       if (!title.trim()) throw new Error("Enter an event title.");
       if (!isDay(startDay) || !isDay(endDay)) throw new Error("Choose valid dates.");
       const start = allDay ? startDay : localInstant(startDay, startTime, event?.allDay ? undefined : event?.start);
-      const end = allDay ? shiftDay(endDay, 1) : localInstant(endDay, endTime, event?.allDay ? undefined : event?.end);
+      const end = allDay ? shiftDay(endDay, 1) : localInstant(endDay, endTime, form.endInstant);
       if (end <= start) throw new Error("Choose an end after the start.");
       const result = await api<{ event: CalendarEvent }>(path, jsonRequest("PUT", {
         version: event?.version ?? 0, title, location, notes, allDay, start, end,
