@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, LockKeyhole, LogOut, Menu, RefreshCw, X, type LucideIcon } from "lucide-react";
+import { Check, LockKeyhole, LogOut, Menu, RefreshCw, Users, X, type LucideIcon } from "lucide-react";
+import UsersDialog from "./UsersDialog";
 import ServiceNavigation from "../components/ServiceNavigation";
 import ThemeControl from "../components/ThemeControl";
 import { initials } from "../mailbox";
@@ -21,6 +22,7 @@ type Props = Pick<PageProps, "session" | "sessionError"> & {
 
 export default function Workspace({ service, session, sessionError, primary, sidebar, header, onRefresh, refreshing, children, className = "" }: Props) {
   const [open, setOpen] = useState(false);
+  const [managing, setManaging] = useState(false);
   const { accent, setAccent } = useTheme();
   const drawer = useRef<HTMLDialogElement>(null);
   const close = () => setOpen(false);
@@ -52,6 +54,9 @@ export default function Workspace({ service, session, sessionError, primary, sid
     </button>
     {sidebar(close)}
     <div className="sidebar-bottom">
+      {session.admin && <button className="nav-item users-button" onClick={() => { close(); setManaging(true); }}>
+        <Users size={17} />Manage users
+      </button>}
       <div className="swatches" role="group" aria-label="Accent color">
         {accents.map((color) => <button key={color} data-accent={color} aria-label={`${color} accent`}
           title={`${color} accent`} aria-pressed={accent === color} onClick={() => setAccent(color)}>
@@ -61,7 +66,8 @@ export default function Workspace({ service, session, sessionError, primary, sid
       <div className="account">
         <span className="avatar owner-avatar">{initials(session.owner)}</span>
         <div><strong>Signed in as</strong><small title={session.owner}>{session.owner}</small></div>
-        <a className="icon-button" href="/cdn-cgi/access/logout" aria-label="Sign out" title="Sign out"><LogOut size={17} /></a>
+        <a className="icon-button" href="/cdn-cgi/access/logout" aria-label="Sign out" title="Sign out"
+          onClick={() => window.dispatchEvent(new Event("flare:logout"))}><LogOut size={17} /></a>
       </div>
     </div>
   </>;
@@ -89,5 +95,6 @@ export default function Workspace({ service, session, sessionError, primary, sid
       {sessionError && <div role="alert" className="error-banner">{sessionError}<button className="quiet-button" onClick={() => window.location.reload()}>Reload & reconnect</button></div>}
       {children}
     </main>
+    {session.admin && managing && <UsersDialog close={() => setManaging(false)} />}
   </div>;
 }

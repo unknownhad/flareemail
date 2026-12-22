@@ -6,6 +6,7 @@ import { inspectMessageSafety } from "../worker/content";
 import { hash } from "../worker/crypto";
 import { base64, safeFilename } from "../worker/encoding";
 import { consumeJobs } from "../worker/jobs";
+import { authenticationSpamReason } from "../worker/mail-authentication";
 import { addressList, attachmentBytes, parseInboundMessage } from "../worker/mime";
 import { isIpAddress, matchesSpamRule, normalizeSpamRule } from "../worker/spam";
 import { SERVICE_CATALOG, availableServices, getService } from "../shared/services";
@@ -132,6 +133,38 @@ describe("MIME boundaries", () => {
       unsubscribeLinks: [{ url: "https://sender.example/unsubscribe?id=1", source: "header" }],
       blockedRemoteCount: 2,
     });
+  });
+});
+
+describe("Cloudflare mail authentication triage", () => {
+  const reason = (headers: string) => authenticationSpamReason(new TextEncoder().encode(
+    `${headers}\r\nFrom: writer@example.org\r\n\r\nAuthentication-Results: mx.cloudflare.net; spf=fail`));
+  const field = (value: string) => `Authentication-Results: mx.cloudflare.net; ${value}`;
+  it("recognizes explicit failures in the first unfolded MX field and ignores subsequent fields", () => {
+    expect(reason(`${field("spf=fail smtp.mailfrom=writer@example.org;")}\r\n\tdkim=pass header.d=example.org\r\n${field("dmarc=pass")}`))
+      .toBe("Cloudflare reported SPF failure");
+    expect(reason("Received: from relay\r\nAuthentication-Results: MX.Cloudflare.Net 1;\r\n DKIM = fail (bad signature); spf=none"))
+      .toBe("Cloudflare reported DKIM failure");
+    expect(reason(field('spf=fail (test (nested; spf=pass)); dkim=fail reason="bad; dmarc=pass"')))
+      .toBe("Cloudflare reported SPF and DKIM failure");
+  });
+  it("does not punish missing authentication, soft failures, aligned mail or valid additional signatures", () => {
+    for (const value of [
+      "spf=softfail; dkim=none", "spf=neutral; dkim=temperror", "spf=permerror; dkim=pass",
+      "spf=pass; dkim=none", "dkim=pass", "none", "dkim=fail; dkim=pass header.d=valid.example.org",
+      "spf=fail smtp.helo=example.org; spf=pass smtp.mailfrom=example.org",
+      "spf=fail; dkim=pass; dmarc=pass (p=REJECT sp=QUARANTINE) header.from=example.org",
+      "dkim=fail; spf=pass; dmarc=pass", 'spf=pass reason="retest; dkim=fail"', "dkim=none (spf=fail)",
+    ]) expect(reason(field(value)), value).toBe("");
+  });
+  it("leaves malformed, non-MX, later, merged and body-only results unclassified", () => {
+    for (const header of [
+      "Subject: no results", `Authentication-Results: not.example.org; spf=pass\r\n${field("dkim=fail")}`,
+      `Authentication-Results: invalid\r\n${field("spf=fail")}`, `${field("spf=pass")}\r\n${field("spf=fail; dkim=fail")}`,
+      "Authentication-Results: mx.cloudflare.net.example.org; dkim=fail", "Received-SPF: fail",
+      field("spf=fail (unfinished"), field('dkim=fail reason="unfinished'), field("spf=fail; invalid"),
+      field("dkim=fail, mx.cloudflare.net; spf=pass"), field("spf=fail " + "x".repeat(17000)),
+    ]) expect(reason(header)).toBe("");
   });
 });
 

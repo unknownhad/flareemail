@@ -2,11 +2,12 @@ import { expect, test as base } from "@playwright/test";
 import { readD1Migrations } from "@cloudflare/vitest-plugin";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { handleApi } from "../worker/api";
+import { resolveAccount } from "../worker/accounts";
 import { HttpError } from "../worker/security";
 import type { Env, MailJob } from "../worker/types";
 import { captureUploads } from "./browser-uploads";
 
-type Workspace = { db: D1Database; bucket: R2Bucket; jobs: MailJob[] };
+type Workspace = { db: D1Database; bucket: R2Bucket; jobs: MailJob[]; signIn(login: string): void };
 
 // Connect the browser to the real API handlers, migrations and disposable
 // storage. The Worker entry point and Access checks have their own Vitest
@@ -32,8 +33,10 @@ export const test = base.extend<{ workspace: Workspace }>({
         ASSETS: { async fetch() { throw new Error("Unexpected asset request"); } } as unknown as Fetcher,
         APP_ORIGIN: new URL(baseURL!).origin, FORWARD_TO: "", ACCESS_AUD: "", ACCESS_TEAM_DOMAIN: "",
         OWNER_EMAIL: "owner@example.net", MAILBOX_ADDRESSES: "me@example.com,team@example.org",
+        MEMBER_ADDRESSES: "alice@example.com,bob@example.com",
         SENDING_ENABLED: "true", DAILY_SEND_LIMIT: "100",
       };
+      let login = runtime.OWNER_EMAIL;
       await captureUploads(page);
       page.on("pageerror", (error) => errors.push(error.message));
       page.on("crash", () => errors.push("Browser page crashed"));
@@ -55,7 +58,8 @@ export const test = base.extend<{ workspace: Workspace }>({
           body: bytes ? new Uint8Array(bytes) : undefined,
         });
         try {
-          const response = await handleApi(request, runtime, runtime.OWNER_EMAIL);
+          const account = await resolveAccount(runtime, login, "test-issuer", `test-${login}`);
+          const response = await handleApi(request, runtime, account);
           await route.fulfill({
             status: response.status, headers: Object.fromEntries(response.headers),
             body: Buffer.from(await response.arrayBuffer()),
@@ -65,7 +69,7 @@ export const test = base.extend<{ workspace: Workspace }>({
           await route.fulfill({ status: error.status, json: { error: error.message } });
         }
       });
-      await use({ db, bucket, jobs });
+      await use({ db, bucket, jobs, signIn(value) { login = value; } });
     } finally {
       await context.unrouteAll({ behavior: "wait" });
       await mf.dispose();

@@ -88,9 +88,11 @@ private repos need a supported paid plan.
 - [ ] Obtain explicit owner approval for changing visibility and publishing a
   tag/release. Re-run `repo:check` after every safeguard change.
 
-The app is a single-user beta. Meeting links use Cloudflare's public Meet
+Test with separate owner and member accounts before enabling additional
+logins. Never revert a populated shared installation to single-user code.
+Meeting links use Cloudflare's public Meet
 demo and anyone with the link can join. Private calls, Google adapters and
-shared hosting remain open work. Test installation, login, delivery, calendar
+shared inboxes remain open work. Test installation, login, delivery, calendar
 persistence, Office saves and D1/R2 restoration separately from the mocked CI tests.
 
 ## Temporary development dependency override

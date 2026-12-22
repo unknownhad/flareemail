@@ -4,6 +4,111 @@ import { strFromU8, unzipSync } from "fflate";
 import { test, expect } from "./local-workspace";
 import { meetOrigin } from "../src/calls/meet";
 
+async function provision(page: Page) {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Manage users" }).click();
+  const users = page.getByRole("dialog", { name: "Manage users" });
+  await users.getByLabel("Cloudflare Access login").fill("alice@example.net");
+  await users.getByLabel("alice@example.com", { exact: true }).check();
+  page.once("dialog", (dialog) => dialog.accept());
+  await users.getByRole("button", { name: "Add user" }).click();
+  await expect(users.getByText("Awaiting first sign-in")).toBeVisible();
+  await expect(users.getByLabel("alice@example.com", { exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(users).toHaveCount(0);
+}
+
+test("private accounts expose only assigned mail, senders and drafts and lock stale tabs", async ({ page, workspace }) => {
+  await provision(page);
+  const dialog = await compose(page);
+  await dialog.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("button", { name: /^Drafts/ }).click();
+  await expect(page.getByRole("button", { name: /Milestone/ })).toBeVisible();
+  workspace.signIn("alice@example.net");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByText(/workspace is locked/)).toBeVisible();
+  await expect(page.getByText(/Milestone/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Reload & sign in" }).click();
+  await expect(page.locator(".account")).toContainText("alice@example.net");
+  await expect(page.getByRole("button", { name: "Manage users" })).toHaveCount(0);
+  await page.getByRole("button", { name: /^Drafts/ }).click();
+  await expect(page.getByText("No drafts")).toBeVisible();
+  await page.getByRole("button", { name: "Compose", exact: true }).click();
+  await expect(dialog.getByLabel("From", { exact: true }).locator("option")).toHaveText(["alice@example.com"]);
+  await dialog.getByLabel("Subject", { exact: true }).fill("Alice only");
+  await dialog.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect(page.getByRole("button", { name: /Alice only/ })).toBeVisible();
+  workspace.signIn("owner@example.net");
+  await page.reload();
+  await page.getByRole("button", { name: /^Drafts/ }).click();
+  await expect(page.getByRole("button", { name: /Milestone/ })).toBeVisible();
+  await expect(page.getByText("Alice only")).toHaveCount(0);
+});
+
+test("a different login in another tab locks the first workspace", async ({ page, context, workspace }) => {
+  await provision(page);
+  const draft = await compose(page);
+  const next = await context.newPage();
+  workspace.signIn("alice@example.net");
+  await next.goto("/");
+  await expect(next.locator(".account")).toContainText("alice@example.net");
+  await expect(page.getByText(/workspace is locked/)).toBeVisible();
+  await expect(draft).toHaveCount(0);
+  await expect(next.getByText(/Milestone/)).toHaveCount(0);
+  expect(await workspace.db.prepare("SELECT COUNT(*) AS n FROM drafts").first("n")).toBe(0);
+});
+
+test("an Access denial on session refresh clears the open workspace even with an HTML response", async ({ page }) => {
+  const draft = await compose(page);
+  await page.route("**/api/session", (route) => route.fulfill({ status: 403, contentType: "text/html", body: "Access denied" }));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByText(/workspace is locked/)).toBeVisible();
+  await expect(draft).toHaveCount(0);
+});
+
+test("mobile user management can suspend and restore a private account without freeing its address", async ({ page, workspace }) => {
+  await provision(page);
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  await page.getByRole("button", { name: "Manage users" }).click();
+  const users = page.getByRole("dialog", { name: "Manage users" });
+  const suspend = users.getByRole("button", { name: "Suspend alice@example.net" });
+  await expect(suspend).toBeVisible();
+  expect(await users.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth)).toBe(true);
+  page.once("dialog", (dialog) => dialog.accept());
+  await suspend.click();
+  await expect(users.getByText("Suspended", { exact: true })).toBeVisible();
+  await expect(users.getByLabel("alice@example.com", { exact: true })).toHaveCount(0);
+  workspace.signIn("alice@example.net");
+  await page.reload();
+  await expect(page.getByText(/Access denied/)).toBeVisible();
+  workspace.signIn("owner@example.net");
+  await page.reload();
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  await page.getByRole("button", { name: "Manage users" }).click();
+  await users.getByRole("button", { name: "Reactivate alice@example.net" }).click();
+  await expect(suspend).toBeVisible();
+  workspace.signIn("alice@example.net");
+  await page.reload();
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  await expect(page.locator(".account")).toContainText("alice@example.net");
+  await expect(page.getByRole("button", { name: "Manage users" })).toHaveCount(0);
+});
+
+test("an account change during Office editing refuses a stale save into the next Drive", async ({ page, workspace }) => {
+  await provision(page);
+  await page.goto("/office/edit?new=txt");
+  await page.getByLabel("Document text").fill("This belongs only to the owner");
+  workspace.signIn("alice@example.net");
+  const save = page.waitForResponse((response) => response.request().method() === "PUT");
+  await page.getByRole("button", { name: "Save to Drive" }).click();
+  expect((await save).status()).toBe(401);
+  await expect(page.getByText(/workspace is locked/)).toBeVisible();
+  await expect(page.getByLabel("Document text")).toHaveCount(0);
+  expect(await workspace.db.prepare("SELECT COUNT(*) AS n FROM drive_files").first("n")).toBe(0);
+});
+
 async function compose(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: "Compose", exact: true }).click();
@@ -14,6 +119,30 @@ async function compose(page: Page) {
   await dialog.getByLabel("Message", { exact: true }).fill("Ready to review.");
   return dialog;
 }
+
+test("Spam explains the reason and Mail shows both expiry windows and a reversible restore", async ({ page, workspace }) => {
+  await workspace.db.prepare(`INSERT INTO messages(id,mailbox,direction,folder,status,subject,received_at,spam_reason)
+    VALUES ('auth-failure-01','me@example.com','inbound','spam','ready','Please review',1,'Cloudflare reported SPF failure')`).run();
+  await page.goto("/");
+  await page.getByRole("button", { name: /^Spam( 1)?$/ }).click();
+  await expect(page.getByText("Permanently deleted after 30 days in Spam.")).toBeVisible();
+  await page.getByRole("button", { name: "Open Please review" }).click();
+  await expect(page.getByText("Cloudflare reported SPF failure")).toBeVisible();
+  const deadline = page.locator(".reader-header time");
+  const entry = () => workspace.db.prepare("SELECT retention_started_at AS t FROM messages").first<number>("t");
+  await expect(deadline).toHaveAttribute("datetime", new Date((await entry())! + 30 * 86400000).toISOString());
+  await page.getByRole("button", { name: "Move to trash" }).click();
+  await page.getByRole("button", { name: /^Trash/ }).click();
+  await expect(page.locator(".workspace-heading")).toContainText("Permanently deleted after 90 days in Trash.");
+  await page.getByRole("button", { name: "Open Please review" }).click();
+  await expect(deadline).toHaveAttribute("datetime", new Date((await entry())! + 90 * 86400000).toISOString());
+  await expect(page.getByText("Cloudflare reported SPF failure")).toHaveCount(0);
+  await page.getByRole("button", { name: "Restore message" }).click();
+  await page.getByRole("button", { name: /^Inbox,/ }).click();
+  await expect(page.getByRole("button", { name: "Open Please review" })).toBeVisible();
+  expect(await workspace.db.prepare("SELECT folder, retention_started_at FROM messages").first())
+    .toEqual({ folder: "inbox", retention_started_at: null });
+});
 
 test("a failed draft save keeps the text; retry, edit and reload leave a single draft", async ({ page, workspace }) => {
   const dialog = await compose(page);
@@ -295,7 +424,7 @@ test.describe("calendar and meetings", () => {
   test.use({ timezoneId: "America/New_York", locale: "en-US" });
 
   test("moving an event from the second 01:30 after fall-back preserves elapsed duration", async ({ page, workspace }) => {
-    await workspace.db.prepare(`INSERT INTO calendar_events VALUES (?,1,'Review','','',0,?,?)`)
+    await workspace.db.prepare(`INSERT INTO calendar_events VALUES (?,1,'Review','','',0,?,?,'owner')`)
       .bind(crypto.randomUUID(), "2026-11-01T06:30:00.000Z", "2026-11-01T07:30:00.000Z").run();
     await page.goto("/calendar#2026-11-01");
     const event = page.getByRole("region", { name: "Selected day" }).getByRole("button", { name: /Review/ });
@@ -316,7 +445,7 @@ test.describe("calendar and meetings", () => {
   });
 
   test("a failed second page cannot produce a partial calendar export, and retry includes every event", async ({ page, workspace }) => {
-    const insert = workspace.db.prepare("INSERT INTO calendar_events VALUES (?,1,?,'','',1,'2028-02-29','2028-03-01')");
+    const insert = workspace.db.prepare("INSERT INTO calendar_events VALUES (?,1,?,'','',1,'2028-02-29','2028-03-01','owner')");
     await workspace.db.batch(Array.from({ length: 201 }, (_, i) => insert.bind(crypto.randomUUID(), `Item ${i}`)));
     await page.route("**/api/calendar/events?**offset=200", (route) =>
       route.fulfill({ status: 503, json: { error: "Page unavailable." } }), { times: 1 });
@@ -397,7 +526,7 @@ test.describe("calendar and meetings", () => {
     await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
       value: { writeText: async () => { throw new Error("Clipboard unavailable"); } },
     }));
-    const insert = workspace.db.prepare("INSERT INTO calendar_events VALUES (?,1,?,?,'',0,'2027-01-04T16:00:00.000Z',?)");
+    const insert = workspace.db.prepare("INSERT INTO calendar_events VALUES (?,1,?,?,'',0,'2027-01-04T16:00:00.000Z',?,'owner')");
     await workspace.db.batch([
       insert.bind(crypto.randomUUID(), "Ending soon", `${meetOrigin}/studio/room`, "2027-01-04T17:00:00.000Z"),
       insert.bind(crypto.randomUUID(), "Still active", `${meetOrigin}/garden`, "2027-01-04T18:00:00.000Z"),

@@ -38,7 +38,8 @@
           <div><label for="hostname">Unused inbox hostname</label><input id="hostname" name="hostname" placeholder="inbox.example.com" required><small>Cloudflare DNS-managed subdomain; not a zone apex.</small></div>
           <div><label for="ownerEmail">Independent owner login email</label><input id="ownerEmail" name="ownerEmail" type="email" placeholder="owner@example.net" autocomplete="off" required><small>Do not depend on the new mailbox to sign in to itself.</small></div>
         </div>
-        <label for="addresses">Exact mailbox addresses you own</label><textarea id="addresses" name="addresses" rows="3" placeholder="me@example.com&#10;support@example.com" required></textarea><small>One per line, or comma-separated. Multiple zone-apex domains are supported. No wildcards or other people's aliases.</small>
+        <label for="addresses">Exact mailbox addresses you own</label><textarea id="addresses" name="addresses" rows="3" placeholder="me@example.com&#10;support@example.com" required></textarea><small>These addresses stay with the owner. Use one per line or separate with commas. No wildcards.</small>
+        <label for="memberAddresses">Private addresses for other users (optional)</label><textarea id="memberAddresses" name="memberAddresses" rows="2" placeholder="alice@example.com&#10;bob@example.com"></textarea><small>Use new, separate addresses. After you sign in, assign these in Manage users before connecting their routes. Member mail never receives the owner’s safety copy.</small>
         <label for="forwardTo">Optional verified safety-copy email</label><input id="forwardTo" name="forwardTo" type="email" placeholder="owner@example.net" autocomplete="off"><small>Already verified in Cloudflare Email Routing; independent of these mailbox domains.</small>
         <label for="accessMode">Cloudflare Access protection</label><select id="accessMode" name="accessMode">
           <option value="manual">I will configure owner-only Access in the dashboard (OAuth or token)</option>
@@ -63,7 +64,7 @@
     <section class="card" id="progress-card" hidden><div class="step">INSTALLATION ACTIVITY</div><h2 id="job-heading">Working…</h2><ol id="steps"></ol><pre id="result"></pre></section>
     <section class="card">
       <div class="step">04 / CONNECT & VERIFY</div><h2>Connect receiving addresses</h2>
-      <p>After deployment, sign in as the owner and verify that another identity is denied. Start with <strong>one test alias</strong>, then send external test mail and verify storage and the safety copy before migrating more aliases.</p>
+      <p>After deployment, sign in as the owner and verify that an unlisted identity is denied. Start with <strong>one test alias</strong>. Assign member addresses in Manage users and allow each independent login in Cloudflare Access before connecting those addresses.</p>
       <label for="mail-instance">Installed instance name</label><input id="mail-instance" placeholder="emailflare-personal">
       <label class="check"><input id="ownerLoginTested" type="checkbox"> I tested owner login and denied access for another identity.</label>
       <label for="route-addresses">Exact aliases to connect in this step</label><textarea id="route-addresses" rows="2" placeholder="test@example.com"></textarea>

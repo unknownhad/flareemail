@@ -59,6 +59,14 @@ export async function activeConfig(name, home = stateRoot()) {
   return path;
 }
 
+// Existing private configs predate mail retention. Supply the same schedule
+// as a fresh installation without rewriting private files or explicit crons.
+export function withMailSchedule(args, config) {
+  if (args[0] !== "deploy" || config.triggers?.crons !== undefined ||
+      args.some((arg) => /^--(?:triggers|schedules?)(?:=|$)/.test(arg))) return args;
+  return [...args, "--triggers", "*/5 * * * *"];
+}
+
 export function relocateConfig(config, root = projectRoot) {
   return {
     ...config,

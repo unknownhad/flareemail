@@ -1,4 +1,4 @@
-import { HttpError } from "./security";
+import { HttpError } from "./errors";
 import type { Env, SendPayload } from "./types";
 
 export {
@@ -34,11 +34,11 @@ function header(value: unknown, max: number) {
   return value;
 }
 
-export function validateSend(input: unknown, env: Pick<Env, "MAILBOX_ADDRESSES">, draft = false): SendPayload {
+export function validateSend(input: unknown, senders: readonly string[], draft = false): SendPayload {
   if (!input || typeof input !== "object") throw new HttpError(400, "Invalid message.");
   const value = input as Record<string, unknown>;
   const from = normalizeEmail(value.from);
-  if (!mailboxAddresses(env).includes(from)) throw new HttpError(403, "This sender is not one of your mailbox addresses.");
+  if (!senders.includes(from)) throw new HttpError(403, "This sender is not one of your mailbox addresses.");
   const to = addresses(value.to);
   const cc = addresses(value.cc);
   const bcc = addresses(value.bcc);

@@ -38,7 +38,7 @@ async function fixtures(page: Page, sendingEnabled = true, html = '<p>Safe conte
     blockedRemoteCount: 1,
   };
   const messages = [item];
-  const session = { owner: "owner@example.com", addresses: ["me@example.com", "support@example.com"], sendingEnabled, maxAttachmentBytes: 10485760, version: "0.1.0" };
+  const session = { owner: "owner@example.com", workspace: "owner:1", admin: true, addresses: ["me@example.com", "support@example.com"], sendingEnabled, maxAttachmentBytes: 10485760, version: "0.1.0" };
   await page.route("**/api/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());

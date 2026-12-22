@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=24.0.0" },
-  "description": "A private, single-owner mailbox on Cloudflare Workers, D1, R2, Queues and Access.",
+  "description": "Private mailboxes and workspaces on Cloudflare Workers, D1, R2, Queues and Access.",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "dev:worker": "node scripts/wrangler.mjs dev",

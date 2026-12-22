@@ -13,6 +13,7 @@ import Topbar from "./components/Topbar";
 import { folders } from "./mailbox";
 import { messageDraft, type DraftAction } from "./message-draft";
 import { useMailCounts } from "./useMailCounts";
+import { expiryNotice } from "../shared/retention";
 import type { Draft, FullMessage, MailSummary, MessageUpdate } from "./types";
 
 export default function MailPage({ session, sessionError, refresh, onRefresh }: PageProps) {
@@ -167,7 +168,7 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
       await api(`/api/messages/${message.id}`, jsonRequest("PATCH", update));
       if (update.folder || update.unread === true) {
         setSelectedId((id) => id === message.id ? "" : id);
-        setToast(update.folder ? `Moved to ${update.folder}.` : "Marked as unread.");
+        setToast(typeof update.folder === "string" ? `Moved to ${update.folder}. ${expiryNotice(update.folder)}`.trim() : "Marked as unread.");
       } else {
         setSelected((value) => value?.id === message.id
           ? { ...value, ...update, starred: update.starred === undefined ? value.starred : Number(update.starred) } as FullMessage
@@ -191,7 +192,7 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
         });
       }
       const action = changes.folder ? `Moved to ${changes.folder}` : changes.unread ? "Marked unread" : "Marked read";
-      setToast(`${action}: ${ids.length} message${ids.length === 1 ? "" : "s"}.${changes.folder === "trash" ? " Originals are retained." : ""}`);
+      setToast(`${action}: ${ids.length} message${ids.length === 1 ? "" : "s"}. ${expiryNotice(changes.folder || "")}`.trim());
       onRefresh();
       return true;
     } catch (err) {
@@ -238,7 +239,8 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
         <div><h1>{title}</h1>{folder === "inbox" && !debouncedQuery
           ? <p className="inbox-stats" aria-live="polite">{countError ? "Counts unavailable" : counts.inbox === undefined ? "Counting messages…" :
             <><strong>{counts.inbox.toLocaleString()} unread</strong> · {counts.inboxTotal.toLocaleString()} total</>}</p>
-          : <p>{debouncedQuery ? `Messages matching “${debouncedQuery}”` : viewingDrafts ? "Drafts saved to your account." : "Messages in this folder."}</p>}</div>
+          : <p>{debouncedQuery ? `Messages matching “${debouncedQuery}”` : viewingDrafts ? "Drafts saved to your account." :
+            expiryNotice(folder) || "Messages in this folder."}</p>}</div>
         <label className="mailbox-filter"><Mail size={15} /><select aria-label="Filter mailbox address" value={mailbox}
           onChange={(event) => { setMailbox(event.target.value); setOffset(0); setSelectedId(""); setReaderExpanded(false); }}>
           {["", ...visibleAddresses].map((address) => <option value={address} key={address}>{address || "All addresses"}</option>)}

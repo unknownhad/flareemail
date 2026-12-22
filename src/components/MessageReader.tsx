@@ -6,6 +6,8 @@ import { formatBytes, initials, statusLabel } from "../mailbox";
 import type { DraftAction } from "../message-draft";
 import { validName, type DriveFile } from "../../shared/drive";
 import { editable, editorUrl, putFile } from "../drive/files";
+import { workspaceHeaders } from "../api";
+import { retentionMs } from "../../shared/retention";
 
 function Attachment({ item, messageId }: { item: FullMessage["attachments"][number]; messageId: string }) {
   const [saved, setSaved] = useState<DriveFile>();
@@ -20,7 +22,7 @@ function Attachment({ item, messageId }: { item: FullMessage["attachments"][numb
       if (!validName(item.filename)) throw new Error("Download this attachment and rename it before uploading to Drive.");
       const response = await fetch(url, {
         credentials: "same-origin", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(30000),
-        headers: { "X-Requested-With": "XMLHttpRequest" },
+        headers: workspaceHeaders(),
       });
       if (!response.ok || !response.headers.get("Content-Type")?.startsWith("application/octet-stream")) {
         throw new Error("Attachment unavailable. Check your sign-in and try again.");
@@ -45,6 +47,23 @@ function Attachment({ item, messageId }: { item: FullMessage["attachments"][numb
 
 function safeUnsubscribeUrl(value: string) {
   return /^(?:https:|mailto:)/i.test(value) ? value : undefined;
+}
+
+function RetentionNotice({ message }: { message: FullMessage }) {
+  const { folder, spam_reason, retention_started_at } = message;
+  if (folder !== "spam" && folder !== "trash") return null;
+  const expires = typeof retention_started_at === "number"
+    ? new Date(retention_started_at + retentionMs[folder]) : null;
+  const reason = folder === "spam" && spam_reason;
+  if (!reason && !expires) return null;
+  return <div className="setup-banner">
+    {folder === "spam" ? <Shield size={16} /> : <Trash2 size={16} />}
+    <div>
+      {reason && <strong>{reason}</strong>}
+      {expires && <div>Move this message out of {folder === "spam" ? "Spam" : "Trash"} before{" "}
+        <time dateTime={expires.toISOString()}>{expires.toLocaleString()}</time> to keep it.</div>}
+    </div>
+  </div>;
 }
 
 type MessageReaderProps = {
@@ -89,6 +108,7 @@ export default function MessageReader({ selected, reading, expanded, onToggleExp
       <div className="reader-header">
         <div className="message-address-label">{selected.mailbox}</div>
         <h2 ref={heading} tabIndex={-1}>{selected.subject || "(No subject)"}</h2>
+        <RetentionNotice message={selected} />
         <div className="sender-detail">
           <span className="avatar avatar-1">{initials(selected.from_name || selected.from_address)}</span>
           <div><strong>{selected.from_name || selected.from_address}</strong>

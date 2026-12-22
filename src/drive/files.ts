@@ -1,4 +1,4 @@
-import { api, ApiError } from "../api";
+import { api, ApiError, workspaceHeaders } from "../api";
 import {
   driveEndpoint, driveLimit, driveLimitLabel, drivePartSize, singleUploadLimit, officeLimit,
   extension, documentTypes, textTypes, textLimit, validName, type DriveFile,
@@ -99,7 +99,7 @@ export async function putFile(id: string, name: string, version: number, body: B
 export async function readFile(file: DriveFile, signal: AbortSignal) {
   if (file.size > officeLimit) throw new Error("This file is too large to open in the browser. Download it from Drive.");
   const response = await fetch(downloadUrl(file), {
-    headers: { "X-Requested-With": "XMLHttpRequest" },
+    headers: workspaceHeaders(),
     credentials: "same-origin", cache: "no-store", redirect: "error", signal,
   });
   if (response.status === 409) throw new Error("The file changed while opening. Try again to get the latest version.");

@@ -20,6 +20,7 @@ public/office-thread.js   UNO bridge for the optional editor
 src/components/           reusable UI components
 src/MessageBody.tsx       mail-specific untrusted-content rendering
 worker/api.ts             authenticated API entry point and feature dispatch
+worker/accounts.ts        Access identity binding and envelope recipient lookup
 worker/api/               one handler module per API area
 worker/inbound.ts         mail receipt and indexing
 worker/outbound.ts        mail archive and provider submission
@@ -62,9 +63,8 @@ not a server-side fetch proxy.
    and provider-mocked integration tests before enabling the catalog entry.
 6. Keep planned entries out of the app switcher until their workflows work.
 
-Authentication and origin checks apply to every route. Shared authentication
-does not grant a feature access to another feature's storage. Multi-user
-hosting would need per-account authorization throughout the app.
+All private routes require authentication and origin checks. Keep each
+service's storage queries scoped to the verified account.
 
 ## Provider adapters
 
@@ -111,7 +111,7 @@ queue job or automatic invitation handling.
 `src/calls/meet.ts` accepts a room code or an exact HTTPS room URL on the
 [Cloudflare Meet demo](https://github.com/cloudflare/meet). An explicit
 join opens it with no opener or referrer. A URL is generated locally and is
-persisted only if the owner saves an event or message. There is no media
+persisted only if the user saves an event or message. There is no media
 proxy, meeting-account integration, recording store or invitation sender.
 For private meetings use a separate Meet deployment with Realtime SFU
 credentials and its own admission policy. Do not give guests mailbox access.
@@ -120,7 +120,7 @@ credentials and its own admission policy. Do not give guests mailbox access.
 
 Drive saves a new object at `drive/<file UUID>/<revision>` and publishes
 the pointer with a conditional D1 write. Every file lookup and mutation
-checks the verified owner; `version` covers metadata and contents. Old
+checks the file owner's account ID; `version` covers metadata and contents. Old
 objects are retired by triggers into `drive_cleanup` in the same transaction.
 The Worker retries bounded R2 deletes on writes. If a Worker stops between
 the R2 upload and D1 commit, an unreferenced object can remain. Reconcile
@@ -130,7 +130,7 @@ rollback cannot restore a deleted object.
 Files up to 16 MiB use a single PUT. For larger files (up to 10 GiB), the
 browser sends two 8 MiB slices at a time through the authenticated Worker
 using [R2 multipart uploads](https://developers.cloudflare.com/r2/api/workers/workers-multipart-usage/).
-Each request derives the same revision key from the authenticated owner,
+Each request derives the same revision key from the authenticated account ID,
 file ID, server nonce, file name, expected version and size. R2 binds the
 upload ID to this key. The Worker checks part sizes and order, completes
 the upload and verifies the object size before publishing it in D1.
@@ -171,44 +171,42 @@ experimental engine as trusted application code, keep it current and open
 only trusted documents. Before processing arbitrary shared files, move the
 engine to a dedicated origin with no mailbox credentials.
 
-## Multi-user assessment
+## Private workspaces
 
-**For a small team today, provision separate instances.** Give each person a
-distinct Worker, hostname, Access application/audience and exact owner policy,
-D1 database, private R2 bucket, Queue and dead-letter queue. Assign each
-receiving alias to one instance, verify its allowed senders and set forwarding
-per person. This keeps private accounts separate with the existing installer.
-It adds deployment and backup work per person. Account administrators retain
-infrastructure access. Meetings can use shared links; files, mailboxes and
-events stay separate.
+One Worker serves individually provisioned accounts. `workspace_users` binds
+an exact login to the verified Access issuer and subject at first sign-in.
+Every request checks active membership. The owner has the fixed ID `owner`;
+members get random UUIDs. The owner can manage membership and see assignments.
+The content APIs enforce the same user scope for everyone, including the owner.
+Tabs pin the workspace ID and revision and lock when the account changes.
+After the initial `GET /api/session`, AJAX requests must send the returned
+`workspace` in `X-Flare-Workspace`. This also stops old tabs from submitting
+single-user edits after an upgrade. The verified Access identity determines
+which account can read or write data.
 
-**One shared deployment needs a migration first.** The current application
-maps a verified email to the sole configured owner. Mail, drafts, search,
-counts, rules and calendar events have no tenant boundary. Changing the Access
-policy and accepting a second address would expose the first owner's data.
-Drive has owner-scoped queries, but its email key also needs a stable identity
-before email changes or reassignment. Keep owner-only checks in place.
+`mailboxes` reserves each normalized address for exactly one ID. Both the
+deployment allowlist and that reservation must agree. Receipt uses the SMTP
+envelope recipient, applies that user's rules, and forwards only owner mail.
+Queue consumers resolve immutable message IDs through D1. Delivery checks
+the stored sender, current allowlist, reservation, membership and revision
+when claiming a send. Suspensions change the revision. Original owner
+send keys and rate buckets survive migration; members get separate namespaces.
 
-1. Map verified Access issuer and subject to an immutable user ID with active
-   membership and explicit permissions for each mailbox, sending alias and
-   calendar. Bind each incoming recipient to one tenant server-side.
-2. Back up D1 and R2 together. Assign existing rows and objects to the
-   original owner, including FTS joins, counters, drafts, attachments, spam
-   rules, events, Drive revisions, rate limits and idempotency records.
-   Rebuild indexes and triggers with tenant keys. Reconcile row counts and
-   object ownership before inviting anyone.
-3. Pass the authenticated principal to every API query and mutation. Bind
-   R2 reads to authorized metadata; scope cleanup and delivery jobs, recheck
-   permissions before sending and revoke access on membership removal.
-4. Test with two real test identities in staging. Verify isolation of list,
-   search, count, detail, bulk changes, attachment and file downloads, stale
-   writes, calendar joins, sender permissions, retries and restore. Exercise
-   explicit sharing and revocation separately. Keep public meeting admission
-   independent from workspace permissions.
+Migration 0006 preserves original message rowids, FTS entries, message and
+attachment IDs, R2 keys and queue references. It assigns existing mail,
+counts, drafts, rules and calendar events to the owner. The verified owner's
+first login adopts only matching Drive rows. Search filters matching rowids
+by user before pagination. Draft and event identifiers are local to each
+user. Drive checks ownership and version before serving or changing files;
+multipart keys bind upload details to that same ID. Office uses Drive, and
+Calls uses the current calendar. Meet links remain public to their holders.
+
+See [provisioning, testing and recovery](INSTALLER.md#private-user-accounts).
+Cloudflare resources, quotas and infrastructure administration are shared.
 
 ## Mail privacy and spam
 
-`mail_counts` stores per-address folder totals and unread counts. Migration
+`mail_counts` stores per-user, per-address folder totals and unread counts. Migration
 0003 backfills them and installs triggers for inserts, moves, read-state changes
 and deletes. The polling API sums those rows within the domain/address scope.
 The message filters apply before pagination and do not affect the folder totals.
@@ -218,6 +216,26 @@ for new mail. Exact sender and subject rules can move mail to Spam or reject it
 before archiving. Source-IP rules are accepted only when a trusted runtime
 adapter supplies the IP; spoofable `Received` headers are never used for
 enforcement.
+
+For Cloudflare as the receiving MX, `worker/mail-authentication.ts` reads the
+[first physical Authentication-Results field](https://developers.cloudflare.com/email-service/api/route-emails/email-handler/#authentication-results)
+from the bounded raw header block. Only `mx.cloudflare.net` is accepted.
+The `Headers` interface would combine repeated fields. Unsupported syntax
+leaves the result unknown. A hard SPF or DKIM failure moves the message
+to Spam unless that method also passed or DMARC passed. The automatic
+filter never rejects mail. Explicit user rules take priority.
+
+Migration 0007 starts the retention timer on entry to Spam or Trash and
+clears it on exit. A scheduled Worker deletes due rows in bounded batches.
+Foreign-key cascades and triggers remove attachments and FTS entries, update
+counts and stage immutable message prefixes in `mail_cleanup`. Cleanup retries
+R2 failures independently. Each new receipt uses a fresh random message ID;
+its delivery digest deduplicates byte-identical copies for the same envelope
+recipient. Retries with changed transit headers can create another copy.
+The new ID keeps a later delivery
+safe from delayed deletion of an earlier copy. After outbound expiry,
+`retired_sends` retains only a one-way digest of the scoped send identifier
+to prevent accidental resubmission. No message content is retained there.
 
 Message HTML is rendered through the existing DOMPurify plus sandbox path.
 Remote resource attributes, CSS URLs and tracker-like resources are removed or

@@ -9,7 +9,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const destination = resolve(root, "docs/screenshots");
 const now = Date.parse("2026-01-20T10:30:00Z");
 const session = {
-  owner: "owner@example.com", addresses: ["me@example.com", "hello@studio.example"],
+  owner: "owner@example.com", workspace: "owner:1", admin: true, addresses: ["me@example.com", "hello@studio.example"],
   sendingEnabled: true, maxAttachmentBytes: 10485760, version: "0.1.0",
 };
 const messages = [

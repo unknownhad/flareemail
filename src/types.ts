@@ -1,5 +1,7 @@
 export interface Session {
   owner: string;
+  admin: boolean;
+  workspace: string;
   addresses: string[];
   sendingEnabled: boolean;
   maxAttachmentBytes: number;
@@ -44,6 +46,7 @@ export interface SpamRule {
   createdAt: number;
 }
 export interface FullMessage extends MailSummary {
+  retention_started_at?: number | null;
   bcc?: string[];
   reply_to: string;
   message_id: string;

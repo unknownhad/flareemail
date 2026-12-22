@@ -8,7 +8,7 @@ import { crc32, deflateSync } from "node:zlib";
 import { Authentication } from "../installer/commands.mjs";
 import { assertOwnerPolicy, cloudflareAPI, Installation, validateSettings } from "../installer/cloudflare.mjs";
 import { MailSetup } from "../installer/mail-setup.mjs";
-import { activeConfig, instanceDir, isInside, readJson, stateRoot, writePrivateJson } from "../installer/paths.mjs";
+import { activeConfig, instanceDir, isInside, readJson, stateRoot, withMailSchedule, writePrivateJson } from "../installer/paths.mjs";
 import { createSetupServer } from "../installer/server.mjs";
 import { gitCommand, inspectPublicFile, inspectText, scanHistory, scanPublic } from "../scripts/scan-public.mjs";
 import { publicFiles } from "../scripts/public-files.mjs";
@@ -131,8 +131,41 @@ test("validates exact mailbox aliases and rejects unsafe instance paths or owner
     { name: "../escape" }, { name: "x;curl bad" }, { hostname: "https://inbox.example.com" },
     { accountId: "invalid" }, { ownerEmail: "owner@example.com" }, { addresses: ["*@example.com"] },
     { addresses: ["me@example.com\r\nBcc:other@example.net"] }, { forwardTo: "loop@example.com" },
+    { memberAddresses: "ME@example.com" }, { memberAddresses: "*@example.com" },
+    { memberAddresses: "person@example.net" }, { memberAddresses: "invalid" },
     { audience: "" }, { teamDomain: "https://example-team.cloudflareaccess.com.evil.example" },
   ]) assert.throws(() => validateSettings({ ...base, ...change }));
+});
+
+test("deploying older installations adds mail cleanup without replacing explicitly configured schedules", () => {
+  assert.deepEqual(withMailSchedule(["deploy"], {}), ["deploy", "--triggers", "*/5 * * * *"]);
+  assert.deepEqual(withMailSchedule(["deploy"], { triggers: { crons: ["0 4 * * *"] } }), ["deploy"]);
+  assert.deepEqual(withMailSchedule(["deploy", "--schedule=0 4 * * *"], {}), ["deploy", "--schedule=0 4 * * *"]);
+  assert.deepEqual(withMailSchedule(["d1", "migrations", "apply"], {}), ["d1", "migrations", "apply"]);
+});
+
+test("member allowlists stay separate from owner addresses through setup, routing and sender configuration", async (t) => {
+  const f = await fixture(t);
+  const plan = await f.installation.plan({ ...base, memberAddresses: "Bob@example.com,alice@example.com" });
+  await f.installation.install(plan.id, `INSTALL ${base.name}`, true);
+  const path = join(instanceDir(base.name, f.home), "wrangler.jsonc");
+  const config = await readJson(path);
+  assert.equal(config.vars.MAILBOX_ADDRESSES, base.addresses.join(","));
+  assert.deepEqual(config.triggers.crons, ["*/5 * * * *"]);
+  assert.equal(config.vars.MEMBER_ADDRESSES, "alice@example.com,bob@example.com");
+  f.data.rules.push({ id: "forward", source: "api", enabled: true,
+    matchers: [{ field: "to", type: "literal", value: "bob@example.com" }],
+    actions: [{ type: "forward", value: [base.forwardTo] }] });
+  await assert.rejects(f.mail.planRoutes(base.name, ["bob@example.com"], true), /not this Worker/);
+  const route = await f.mail.planRoutes(base.name, ["alice@example.com"], true);
+  await f.mail.applyRoutes(route.id, `CONNECT ${base.name}`, true);
+  assert.deepEqual(f.data.rules[1].actions, [{ type: "worker", value: [base.name] }]);
+  f.data.senders = [{ name: "example.com", enabled: true, preview_enabled: false }];
+  await f.mail.enableSending(base.name, `ENABLE SENDING ${base.name}`, true);
+  assert.deepEqual((await readJson(path)).send_email[0].allowed_sender_addresses,
+    [...base.addresses, "alice@example.com", "bob@example.com"]);
+  f.data.bindings.find((b) => b.name === "MEMBER_ADDRESSES").text = "";
+  await assert.rejects(f.mail.planRoutes(base.name, ["alice@example.com"], true), /deployed member addresses/);
 });
 
 test("refuses private state within source, including traversal", () => {

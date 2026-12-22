@@ -5,17 +5,20 @@ import { hash } from "./crypto";
 import { attachmentBytes, addressList, parseInboundMessage } from "./mime";
 import { readLimited } from "./security";
 import { activeSpamRules, findSpamRule, isIpAddress } from "./spam";
-import { mailboxAddresses, safeCode } from "./validation";
+import { safeCode } from "./validation";
+import { OWNER, addressPools, recipientAccount } from "./accounts";
+import { authenticationSpamReason } from "./mail-authentication";
 
 export async function receiveEmail(message: ForwardableEmailMessage, env: Env) {
   const mailbox = message.to.toLowerCase();
-  if (!mailboxAddresses(env).includes(mailbox)) {
+  const recipient = await recipientAccount(env, mailbox);
+  if (!recipient) {
     message.setReject("This mailbox address is not configured.");
     return;
   }
   const subject = (message.headers.get("subject") || "").slice(0, MAX_SUBJECT);
   const sourceIp = trustedSourceIp(message);
-  const matchedRule = findSpamRule(await activeSpamRules(env), {
+  const matchedRule = findSpamRule(await activeSpamRules(env, recipient.id), {
     sender: message.from,
     subject,
     sourceIp,
@@ -33,20 +36,34 @@ export async function receiveEmail(message: ForwardableEmailMessage, env: Env) {
   let id: string | undefined;
   try {
     const raw = await readLimited(message.raw, MAX_INBOUND);
-    id = await hash(`${mailbox}:${await hash(raw)}`);
+    const spamReason = matchedRule?.action === "spam" ? "Matched spam rule" : authenticationSpamReason(raw);
+    const deliveryKey = await hash(`${mailbox}:${await hash(raw)}`);
+    // An identical delivery after expiry gets a new storage prefix. The
+    // unique digest in D1 keeps concurrent deliveries from creating copies.
+    id = crypto.randomUUID();
     const key = `messages/${id}/original.eml`;
     await env.MAIL_BUCKET.put(key, raw, {
       httpMetadata: { contentType: "message/rfc822" },
       customMetadata: { mailbox, envelopeFrom: message.from, receivedAt: String(Date.now()) },
     });
-    await env.MAIL_DB.prepare(
+    const inserted = await env.MAIL_DB.prepare(
       `INSERT OR IGNORE INTO messages
        (id,mailbox,direction,folder,status,from_address,to_json,subject,received_at,size,raw_key,
-        spam_rule_id,spam_reason,source_ip)
-       VALUES (?,?,'inbound',?,'pending',?,?,?,?,?,?,?,?,?)`,
-    ).bind(id, mailbox, matchedRule?.action === "spam" ? "spam" : "inbox", message.from, JSON.stringify([mailbox]),
+         spam_rule_id,spam_reason,source_ip,user_id,user_revision,delivery_key)
+        VALUES (?,?,'inbound',?,'pending',?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+    ).bind(id, mailbox, spamReason ? "spam" : "inbox", message.from, JSON.stringify([mailbox]),
       subject || "(Processing message…)", Date.now(), raw.byteLength, key,
-      matchedRule?.id || null, matchedRule?.action === "spam" ? "Matched spam rule" : "", sourceIp || "").run();
+      matchedRule?.id || null, spamReason, sourceIp || "",
+      recipient.id, recipient.revision, deliveryKey).first();
+    if (!inserted) {
+      const existing = await env.MAIL_DB.prepare(`SELECT id FROM messages WHERE direction='inbound'
+        AND user_id=? AND coalesce(delivery_key,id)=?`).bind(recipient.id, deliveryKey).first<{ id: string }>();
+      if (!existing) throw new Error("Could not confirm inbound delivery.");
+      const unused = id;
+      id = existing.id;
+      try { await env.MAIL_BUCKET.delete(key); }
+      catch { await env.MAIL_DB.prepare("INSERT OR IGNORE INTO mail_cleanup(id) VALUES (?)").bind(unused).run(); }
+    }
     try {
       await env.MAIL_QUEUE.send({ kind: "ingest", id });
     } catch {
@@ -58,9 +75,11 @@ export async function receiveEmail(message: ForwardableEmailMessage, env: Env) {
     console.error(JSON.stringify({ event: "inbound_storage_failed", id, code: safeCode(error) }));
   }
 
-  // A verified, independent copy provides a migration safety net.
+  // The installation safety copy belongs exclusively to the original owner.
+  // A member's message must never fall back to it, even on storage failure.
   let forwarded = false;
-  if (env.FORWARD_TO && !mailboxAddresses(env).includes(env.FORWARD_TO.toLowerCase())) {
+  if (recipient.id === OWNER && env.FORWARD_TO && !addressPools(env).owner.includes(env.FORWARD_TO.toLowerCase()) &&
+      !await env.MAIL_DB.prepare("SELECT 1 FROM workspace_users WHERE id<>'owner' AND login=?").bind(env.FORWARD_TO).first()) {
     try {
       await message.forward(env.FORWARD_TO);
       forwarded = true;
@@ -68,8 +87,8 @@ export async function receiveEmail(message: ForwardableEmailMessage, env: Env) {
       console.error(JSON.stringify({ event: "migration_forward_failed", id }));
     }
     if (id) {
-      await env.MAIL_DB.prepare("UPDATE messages SET forward_status=? WHERE id=?")
-        .bind(forwarded ? "forwarded" : "failed", id).run().catch(() => undefined);
+      await env.MAIL_DB.prepare("UPDATE messages SET forward_status=? WHERE id=? AND user_id=?")
+        .bind(forwarded ? "forwarded" : "failed", id, recipient.id).run().catch(() => undefined);
     }
   }
   if (storageFailure && !forwarded) throw storageFailure;

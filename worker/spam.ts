@@ -95,10 +95,10 @@ export function findSpamRule(rules: SpamRule[], context: SpamMatchContext) {
   return matches.find((rule) => rule.action === "reject") || matches[0];
 }
 
-export async function activeSpamRules(env: Env) {
+export async function activeSpamRules(env: Env, userId: string) {
   const { results } = await env.MAIL_DB.prepare(
-    "SELECT id,field,operator,pattern,action,enabled,created_at FROM spam_rules WHERE enabled=1 ORDER BY created_at ASC,id ASC",
-  ).all<SpamRuleRow>();
+    "SELECT id,field,operator,pattern,action,enabled,created_at FROM spam_rules WHERE user_id=? AND enabled=1 ORDER BY created_at ASC,id ASC",
+  ).bind(userId).all<SpamRuleRow>();
   return results.map(toSpamRule);
 }
 

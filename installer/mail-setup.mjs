@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { instanceDir, readJson, writePrivateJson } from "./paths.mjs";
-import { listAll } from "./cloudflare.mjs";
+import { configuredAddresses, listAll } from "./cloudflare.mjs";
 
 function stable(value) {
   if (Array.isArray(value)) return value.map(stable);
@@ -26,7 +26,8 @@ export async function installed(home, name) {
   if (config.name !== settings.name || config.account_id !== settings.accountId ||
     config.vars.APP_ORIGIN !== `https://${settings.hostname}` ||
     config.vars.OWNER_EMAIL !== settings.ownerEmail ||
-    config.vars.MAILBOX_ADDRESSES !== settings.addresses.join(",")) {
+    config.vars.MAILBOX_ADDRESSES !== settings.addresses.join(",") ||
+    (config.vars.MEMBER_ADDRESSES || "") !== (settings.memberAddresses || []).join(",")) {
     throw new Error("Private configuration differs from the installation journal. Review it manually before changing mail routing.");
   }
   return { directory, journal, settings, config, configPath };
@@ -56,6 +57,9 @@ export class MailSetup {
   async verifyDeployment(settings, config) {
     const account = `/accounts/${settings.accountId}`;
     const deployed = await this.api(`${account}/workers/scripts/${settings.name}/settings`);
+    if ((deployed.bindings?.find((b) => b.name === "MEMBER_ADDRESSES")?.text || "") !== (config.vars.MEMBER_ADDRESSES || "")) {
+      throw new Error("The deployed member addresses differ from the private configuration. Redeploy and test before changing routes.");
+    }
     for (const name of ["OWNER_EMAIL", "APP_ORIGIN", "MAILBOX_ADDRESSES", "FORWARD_TO", "ACCESS_TEAM_DOMAIN", "ACCESS_AUD"]) {
       if (!config.vars[name] && name !== "FORWARD_TO") throw new Error("Private login configuration is incomplete.");
       if (deployed.bindings?.find((b) => b.name === name)?.text !== config.vars[name]) {
@@ -97,7 +101,7 @@ export class MailSetup {
     const { settings, config } = await installed(this.home, name);
     if (ownerLoginTested !== true) throw new Error("First verify owner login and denied access for another identity.");
     if (!Array.isArray(addresses) || !addresses.length || new Set(addresses).size !== addresses.length ||
-      addresses.some((a) => !settings.addresses.includes(a))) throw new Error("Select only explicitly configured mailbox addresses.");
+      addresses.some((a) => !configuredAddresses(settings).includes(a))) throw new Error("Select only explicitly configured mailbox addresses.");
     await this.verifyDeployment(settings, config);
     await this.verifyPrivacy(settings.hostname);
     const states = await this.routingState(settings, addresses);
@@ -115,7 +119,7 @@ export class MailSetup {
       if (original) {
         const current = original.actions?.[0];
         const already = original.enabled && fingerprint(original.actions) === fingerprint(intended);
-        const safeForward = original.enabled && original.source === "api" && original.actions?.length === 1 &&
+        const safeForward = settings.addresses.includes(address) && original.enabled && original.source === "api" && original.actions?.length === 1 &&
           current.type === "forward" && current.value?.length === 1 && current.value[0] === settings.forwardTo && !!settings.forwardTo;
         if (!already && !safeForward) throw new Error("An existing selected route is not this Worker's route or the configured safety-copy forward. It will not be overwritten.");
         changes.push({ address, zoneId: state.zoneId, action: already ? "unchanged" : "replace approved forward", original: { id: original.id, ...ruleBody(original) } });
@@ -166,7 +170,7 @@ export class MailSetup {
           fingerprint(matching[0].actions) !== fingerprint([{ type: "worker", value: [plan.name] }])) throw new Error("Could not verify an updated route. Inspect the rollback snapshot.");
       }
     }
-    return { connected: plan.addresses, snapshotPath, message: "Selected routes verified. Send external test mail and verify both inbox storage and your safety copy." };
+    return { connected: plan.addresses, snapshotPath, message: "Selected routes verified. Test each private inbox. Only owner mail can receive a safety copy." };
   }
 
   async enableSending(name, confirmation, permittedUseConfirmed) {
@@ -175,7 +179,8 @@ export class MailSetup {
     await this.verifyDeployment(settings, config);
     await this.verifyPrivacy(settings.hostname);
     const zones = await listAll(this.api, `/zones?account.id=${settings.accountId}`);
-    for (const domain of [...new Set(settings.addresses.map((a) => a.split("@")[1]))]) {
+    const addresses = configuredAddresses(settings);
+    for (const domain of [...new Set(addresses.map((a) => a.split("@")[1]))]) {
       const zone = zones.find((z) => z.name === domain);
       if (!zone) throw new Error("A sending domain is not in the selected account.");
       const senders = await this.api(`/zones/${zone.id}/email/sending/subdomains`);
@@ -185,7 +190,7 @@ export class MailSetup {
     }
     await writePrivateJson(join(directory, `before-sending-${randomUUID()}.json`), config);
     config.vars.SENDING_ENABLED = "true";
-    config.send_email = [{ name: "EMAIL", allowed_sender_addresses: settings.addresses }];
+    config.send_email = [{ name: "EMAIL", allowed_sender_addresses: addresses }];
     await writePrivateJson(configPath, config);
     await this.installation.deploy(configPath);
     journal.sendingEnabledAt = new Date().toISOString();

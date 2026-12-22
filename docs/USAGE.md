@@ -1,10 +1,13 @@
 # Usage and safety
 
-Flaremail is a single-user beta for domains you own.
+Flaremail is a beta with separate private accounts. The installation owner
+can [add or suspend users](INSTALLER.md#private-user-accounts).
 
 ## Everyday use
 
-- Sign in through the exact owner identity allowed by Cloudflare Access.
+- Sign in through Cloudflare Access with your assigned login. Use separate
+  browser profiles for simultaneous accounts. Save work before signing out
+  or switching identities: open tabs lock when the account changes.
 - Switch apps in the left rail or the bottom tabs on a phone. The menu
   opens actions for the current app. Escape dismisses the menu.
   **Compact view** in the inbox footer hides previews and saves the
@@ -13,8 +16,7 @@ Flaremail is a single-user beta for domains you own.
   select a configured mail domain; **All domains** combines them. The address
   filter then lists addresses from that domain. Messages, folder counts and
   drafts follow the scope, and new messages default to a From address in it.
-  This lists mailbox domains configured in `MAILBOX_ADDRESSES`, not every
-  Cloudflare DNS zone. It does not create addresses, routes or sending domains.
+  This lists your assigned domains. It does not create addresses, routes or sending domains.
 - Use **Color theme** in the top bar to choose **Light**, **Dark** or **System**.
   System follows your device appearance. Pick Cobalt, Iris, Berry, Ember or
   Ocean above the account in the sidebar. These settings synchronize across
@@ -31,8 +33,11 @@ Flaremail is a single-user beta for domains you own.
 - Double-click a message or use **Expand message** for a full-width reading
   panel. **Return to split view** or Escape restores the split view. Formatted
   HTML is shown when available; **Plain text** switches to the text version.
-- Use archive, star, spam and trash for organization. Trash is retained until a
-  retention or permanent-delete workflow is implemented.
+- **Trash expires after 90 days. Spam expires after 30 days.** Time starts
+  when a message enters the folder. Moving it out cancels that timer and
+  moving it back starts a new one. Marking mail read or starred does not
+  pause deletion. Open a message to see its deadline in your local time.
+  Archive mail you want to keep.
 - Right-click a message, press **Shift+F10** on its Open button, or use its
   **More actions** button for read/unread, archive, Spam and Trash actions.
   If the message is already checked, the menu acts on the checked selection;
@@ -40,8 +45,10 @@ Flaremail is a single-user beta for domains you own.
 - Check individual messages or **Select all messages on this page** for bulk
   read/unread, Archive, Spam or Trash actions (up to 50 messages). Selection is cleared
   when changing folders, filters or pages. It never means the entire mailbox.
-  **Move to trash** is reversible and does not delete original mail or
-  attachments; use the Trash folder and **Restore message** to recover it.
+  Use the Trash folder and **Restore message** before the deadline.
+  Scheduled deletion removes the original, message body, attachments and
+  search entry. Separately saved Drive copies, forwarded mail and independent
+  backups have their own lifetimes.
   Open an archived or spam message to move it back to Inbox or Sent.
 - **Reply all** uses visible To and Cc recipients, removes your configured
   aliases and duplicate addresses, and leaves out blind copies. Check the
@@ -59,7 +66,15 @@ Flaremail is a single-user beta for domains you own.
 - Add sender or subject rules from **Spam rules**. A rule can move matching
   mail to Spam or reject it before storage. Source-IP rules only apply when a
   trusted runtime adapter supplies the IP; an email's `Received` header is not
-  trusted. Rules apply across configured domains, not only the selected view.
+  trusted. Rules apply across all your addresses.
+- Cloudflare checks incoming mail before the Worker receives it and can
+  [reject failures upstream](https://developers.cloudflare.com/email-service/reference/postmaster/#mail-authentication-requirement).
+  Flaremail moves a message to Spam for an explicit SPF or DKIM `fail`
+  unless DMARC passes or another result for that same method passes. An
+  absent signature, missing SPF record, `softfail`, neutral result or
+  temporary error alone does not trigger the filter. Personal rules still
+  apply. Check Spam regularly: legitimate forwarding can break authentication,
+  and unwanted mail can pass it.
 - Keep sending disabled unless Cloudflare has approved the intended
   transactional use. Test sending to an independent mailbox before enabling
   more aliases.
@@ -88,7 +103,7 @@ Review it before sharing. The download reflects the last saved changes.
 title. Choose the dates and times and save. The mail body, attachments and
 recipient list are left out. No invitations or replies are sent.
 
-This is a single owner-only calendar for all your addresses. Events are stored
+Your private calendar covers your assigned addresses. Events are stored
 in the same Cloudflare D1 database as the mailbox index and are included in
 its backups. There is no external sync, recurrence, invitation processing or
 reminder delivery.
@@ -233,8 +248,8 @@ Neither the engine nor documents need a third-party CDN at runtime.
 
 ## Limits
 
-- Multi-user, family, shared-inbox or hosted customer mail until per-user
-  authorization and isolation are implemented and independently tested.
+- Shared inboxes, delegated access, public registration, file sharing and
+  collaborative editing are unavailable. Use trusted administrators.
 - Bulk, marketing, newsletter, automated campaign or unsolicited sending.
   Cloudflare Email Sending is documented as transactional-only and provider
   limits still apply.

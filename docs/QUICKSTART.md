@@ -75,16 +75,20 @@ Private configuration and backups live outside the checkout. Never upload that d
 
 ## 5. Use the mailbox safely
 
-Flaremail is currently for one owner and domains that owner controls. Opening
-a message marks it read. Use the address filter, folders and owner-configured
+To add people, follow [private user setup](INSTALLER.md#private-user-accounts)
+before expanding Access. Opening a message marks it read. Use the address filter, folders and personal
 sender/subject spam rules to organize mail; source-IP rules require trusted
 runtime metadata and never trust a `Received` header.
+
+Check Spam regularly. Flaremail can move mail there after a hard SPF or DKIM
+failure. Mail expires after **30 days in Spam** or **90 days in Trash**.
+Move messages you want to keep to Archive before the deadline.
 
 Email HTML is sandboxed. Bounded attached images can appear automatically;
 external images require a per-message **Load external images** decision and
 can reveal IP/open information. Review downloads and unsubscribe links
-manually. Do not use this project for multi-user
-hosting, bulk or marketing mail, end-to-end encrypted communication, malware
+manually. Do not use this project for shared inboxes,
+bulk or marketing mail, end-to-end encrypted communication, malware
 scanning, guaranteed delivery or regulated retention without a separately
 tested backup and recovery plan.
 

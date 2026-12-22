@@ -86,7 +86,7 @@ export default function SpamRules({ onClose, onChanged }: SpamRulesProps) {
         <div><h2 id="spam-rules-title">Spam rules</h2><p className="dialog-subtitle">New matching mail is rejected or moved to Spam before it reaches the inbox.</p></div>
         <button className="icon-button" aria-label="Close spam rules" onClick={onClose}><X size={20} /></button>
       </div>
-      <div className="spam-notice"><Shield size={16} /><span>Rules apply across all configured mail domains. External images are blocked until you allow them for a message. Known tracking-like images and link attributes remain blocked. Unsubscribe links are shown for review only; Flaremail never visits them automatically.</span></div>
+      <div className="spam-notice"><Shield size={16} /><span>Rules apply to your addresses only. Flaremail also moves mail to Spam for a clear SPF or DKIM failure unless DMARC or another check of the same type passes. Missing checks and soft failures are ignored. Review Spam before mail expires after 30 days.</span></div>
       <div className="spam-rule-form">
         <label>Match
           <select value={field} onChange={(event) => setField(event.target.value as SpamRule["field"])}>

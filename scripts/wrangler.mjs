@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { join } from "node:path";
-import { activeConfig, projectRoot, readJson, stateRoot } from "../installer/paths.mjs";
+import { activeConfig, projectRoot, readJson, stateRoot, withMailSchedule } from "../installer/paths.mjs";
 
 try {
   const home = stateRoot();
@@ -13,7 +13,7 @@ try {
   if (journal.settings) env.XDG_CONFIG_HOME = join(home, "cloudflare-auth");
   const child = spawn(process.execPath, [
     join(projectRoot, "node_modules/wrangler/bin/wrangler.js"),
-    ...process.argv.slice(2), "--config", configPath,
+    ...withMailSchedule(process.argv.slice(2), config), "--config", configPath,
   ], { cwd: projectRoot, env, shell: false, stdio: "inherit" });
   child.on("exit", (code) => { process.exitCode = code ?? 1; });
   child.on("error", () => { console.error("Could not start Wrangler. Run npm ci."); process.exitCode = 1; });

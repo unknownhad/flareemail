@@ -1,12 +1,10 @@
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import type { Env } from "./types";
 import { safeFilename } from "./encoding";
+import { resolveAccount } from "./accounts";
+import { HttpError } from "./errors";
 
-export class HttpError extends Error {
-  constructor(public status: number, message: string) {
-    super(message);
-  }
-}
+export { HttpError };
 
 const keySets = new Map<string, JWTVerifyGetKey>();
 
@@ -25,7 +23,7 @@ export async function authenticate(
   request: Request,
   env: Env,
   getKey?: JWTVerifyGetKey,
-): Promise<string> {
+) {
   const config = accessConfiguration(env);
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
   if (!token || token.length > 16384) throw new HttpError(401, "Sign in with Cloudflare Access.");
@@ -38,6 +36,7 @@ export async function authenticate(
     });
     keySets.set(config.issuer, resolver);
   }
+  let email: string, subject: string;
   try {
     const { payload } = await jwtVerify(token, resolver, {
       issuer: config.issuer,
@@ -45,14 +44,14 @@ export async function authenticate(
       algorithms: ["RS256"],
       requiredClaims: ["exp", "iat", "sub", "email"],
     });
-    if (
-      typeof payload.email !== "string" ||
-      payload.email.toLowerCase() !== env.OWNER_EMAIL.toLowerCase()
-    ) throw new Error("Owner mismatch");
-    return payload.email.toLowerCase();
+    if (typeof payload.email !== "string" || !payload.email || typeof payload.sub !== "string" ||
+        !payload.sub.trim() || payload.sub.length > 512) throw new Error("Invalid identity");
+    email = payload.email.toLowerCase();
+    subject = payload.sub;
   } catch {
     throw new HttpError(403, "This mailbox is private. Access denied.");
   }
+  return resolveAccount(env, email, config.issuer, subject);
 }
 
 export function checkOrigin(request: Request, env: Env) {

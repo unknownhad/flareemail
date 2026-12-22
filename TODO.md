@@ -10,6 +10,8 @@ The default deployment should keep mail and application data in the owner's Clou
 - [x] Compose and reply with To/Cc/Bcc and attachments.
 - [x] Search sender fields, subjects and indexed plain text.
 - [x] Filter by mailbox address; archive, star, mark unread, move to spam or trash.
+- [x] Move explicit SPF/DKIM failures to Spam with exceptions for passing checks and aligned mail.
+- [x] Expire mail after 90 days in Trash or 30 days in Spam, with retryable R2 cleanup.
 - [x] Save text drafts and download original messages.
 - [x] Protect the mailbox with Access and independent owner/JWT checks.
 - [x] Install through a localhost OAuth/API-token wizard.
@@ -34,12 +36,12 @@ The default deployment should keep mail and application data in the owner's Clou
 
 - [ ] Run a documented clean-account install on Windows, Linux and macOS, with both OAuth and API tokens.
 - [ ] Confirm Cloudflare's permitted use, sending availability, limits and pricing for the intended workload. General personal correspondence remains a provider-policy dependency.
-- [ ] Before any wider release, keep the [usage and safety guide](docs/USAGE.md) aligned with the owner-only scope and explicitly out-of-scope multi-user, bulk-sending, malware-scanning and compliance-retention claims.
+- [ ] Before any wider release, independently review account isolation and the [usage and safety guide](docs/USAGE.md).
 - [ ] Automate D1 and R2 backups, with a tested restore into a separate instance and a way to check completeness.
 - [ ] Add an owner-only operations page for parsing, queue/dead-letter, forwarding and sending failures. Show metadata by default, not message contents.
 - [ ] Recover messages that reached R2 but were not indexed, without duplicating mail or resending outbound messages with an unknown outcome.
 - [ ] Add authenticated delivery/bounce events where the provider supports them; distinguish queued, accepted, delivered, bounced and unknown.
-- [ ] Add storage/queue usage alerts, quota warnings and configurable retention. Permanent deletion needs confirmation and must remove associated objects and search entries.
+- [ ] Add storage/queue usage alerts, quota warnings and configurable retention. Require confirmation for any future manual permanent-delete action.
 - [ ] Test deployment upgrades, failed migrations, routing rollback and recovery from interrupted setup.
 
 ## Search
@@ -146,8 +148,8 @@ Done when expired credentials do not affect email, reconnecting does not duplica
 
 ## Separate design work
 
-- [x] [Assess separate instances and a shared multi-user migration](docs/ARCHITECTURE.md#multi-user-assessment).
-- [ ] Implement stable identities, ownership migration and two-user isolation tests before enabling shared hosting.
+- [x] [Private workspaces](docs/ARCHITECTURE.md#private-workspaces) with stable identities, ownership migration and multi-user isolation tests.
+- [ ] Rehearse migration, delivery and recovery with separate live test identities before opening production to members.
 - [ ] Investigate IMAP/POP/SMTP compatibility separately. A conventional inbound TCP mail service does not fit the current Workers HTTP/email-handler deployment and must not be presented as an all-Cloudflare feature without a supported design.
 - [ ] Choose a license, publish contribution/release guidance, and arrange an independent security review.
 

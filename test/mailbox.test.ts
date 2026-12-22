@@ -6,7 +6,7 @@ import { createMimeMessage } from "mimetext";
 import worker from "../worker/index";
 import { authenticate, checkOrigin, downloadHeaders, readLimited, secureResponse } from "../worker/security";
 import { enforceSendLimit, ingestEmail, receiveEmail, sendQueued } from "../worker/mail";
-import { normalizeEmail, searchQuery, validateSend } from "../worker/validation";
+import { mailboxAddresses, normalizeEmail, searchQuery, validateSend } from "../worker/validation";
 import type { Env, MailJob, MessageRow } from "../worker/types";
 import { driveLimit, drivePartSize, singleUploadLimit } from "../shared/drive";
 import { MAX_INLINE_IMAGE_BYTES } from "../shared/images";
@@ -30,7 +30,7 @@ async function signed(email = env.OWNER_EMAIL, overrides: Record<string, unknown
   return new SignJWT({ email, ...overrides })
     .setProtectedHeader({ alg: "RS256", kid: "test-key" })
     .setIssuer(env.ACCESS_TEAM_DOMAIN).setAudience(env.ACCESS_AUD)
-    .setSubject("test-owner-id").setIssuedAt().setExpirationTime(expiration).sign(keys.privateKey);
+    .setSubject(String(overrides.sub ?? "test-owner-id")).setIssuedAt().setExpirationTime(expiration).sign(keys.privateKey);
 }
 
 function request(path: string, init: RequestInit = {}, auth = token) {
@@ -44,11 +44,11 @@ function asJson(method: string, body: unknown): RequestInit {
 }
 const payload = { from: "me@example.com", to: ["recipient@example.net"], cc: [], bcc: [], subject: "A test conversation", text: "Hello from my private mailbox. searchablemango" };
 
-function sendRequest(key: string, override: Record<string, unknown> = {}, withFile = false) {
+function sendRequest(key: string, override: Record<string, unknown> = {}, withFile = false, auth = token) {
   const form = new FormData();
   form.append("message", JSON.stringify({ ...payload, ...override }));
   if (withFile) form.append("attachment", new File(["private attachment"], "notes.txt", { type: "text/plain" }));
-  return request("/api/send", { method: "POST", headers: { "Idempotency-Key": key }, body: form });
+  return request("/api/send", { method: "POST", headers: { "Idempotency-Key": key }, body: form }, auth);
 }
 function inbound(to = "me@example.com", raw?: string, attachmentFilename = "proof.txt", subject = "Inbound searchablepineapple") {
   const mime = createMimeMessage();
@@ -102,14 +102,14 @@ describe("authentication and privacy boundaries", () => {
     await expect(authenticate(request("/", {}, "a.b.c"), testEnv(), localKeys)).rejects.toMatchObject({ status: 403 });
   });
   it("accepts a valid signed owner identity", async () => {
-    expect(await authenticate(request("/"), testEnv(), localKeys)).toBe(env.OWNER_EMAIL);
+    expect(await authenticate(request("/"), testEnv(), localKeys)).toMatchObject({ id: "owner", login: env.OWNER_EMAIL });
     const response = await worker.fetch(request("/api/session"), testEnv());
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ owner: env.OWNER_EMAIL, addresses: ["me@example.com", "support@example.com"] });
   });
   it("accepts a valid 24-hour session but never extends an expired token", async () => {
     const dayToken = await signed(env.OWNER_EMAIL, {}, "24h");
-    expect(await authenticate(request("/", {}, dayToken), testEnv(), localKeys)).toBe(env.OWNER_EMAIL);
+    expect(await authenticate(request("/", {}, dayToken), testEnv(), localKeys)).toMatchObject({ id: "owner", login: env.OWNER_EMAIL });
     const expired = await signed(env.OWNER_EMAIL, {}, "-1s");
     await expect(authenticate(request("/", {}, expired), testEnv(), localKeys)).rejects.toMatchObject({ status: 403 });
   });
@@ -156,16 +156,17 @@ describe("authentication and privacy boundaries", () => {
 
 describe("validation", () => {
   it("permits configured From addresses across domains, but never arbitrary aliases on those domains", () => {
-    const multi = { MAILBOX_ADDRESSES: "me@example.com,contact@second.example" };
+    const multi = ["me@example.com", "contact@second.example"];
     expect(validateSend({ ...payload, from: "contact@second.example" }, multi).from).toBe("contact@second.example");
     expect(() => validateSend({ ...payload, from: "unlisted@second.example" }, multi)).toThrow();
   });
   it("allows only configured senders and rejects header injection", () => {
-    expect(() => validateSend({ ...payload, from: "someone@example.org" }, env)).toThrow();
-    expect(() => validateSend({ ...payload, subject: "hello\r\nBcc: evil@example.org" }, env)).toThrow();
+    const allowed = mailboxAddresses(env);
+    expect(() => validateSend({ ...payload, from: "someone@example.org" }, allowed)).toThrow();
+    expect(() => validateSend({ ...payload, subject: "hello\r\nBcc: evil@example.org" }, allowed)).toThrow();
     expect(() => normalizeEmail("Name <user@example.com>")).toThrow();
-    expect(() => validateSend({ ...payload, cc: payload.to }, env)).toThrow();
-    expect(validateSend(payload, env).from).toBe("me@example.com");
+    expect(() => validateSend({ ...payload, cc: payload.to }, allowed)).toThrow();
+    expect(validateSend(payload, allowed).from).toBe("me@example.com");
   });
   it("treats search terms as literals, not SQL or FTS operators", () => {
     expect(searchQuery('hello OR "world"')).toBe('"hello"* AND "OR"* AND """world"""*');
@@ -861,5 +862,252 @@ describe("outbound mail and drafts", () => {
     const drafts = await worker.fetch(request("/api/drafts"), testEnv());
     expect((await drafts.json() as { drafts: unknown[] }).drafts).toHaveLength(1);
     expect((await worker.fetch(request(`/api/drafts/${id}`, { method: "DELETE" }), testEnv())).status).toBe(200);
+  });
+});
+
+describe("private user accounts on one Worker", () => {
+  const users = "/api/admin/users";
+  const aliceLogin = "alice@example.net", bobLogin = "bob@example.net";
+  const alice = "alice@example.com", other = "other@example.org", bob = "bob@example.com", spare = "spare@example.com";
+  const runtime = () => ({ ...testEnv(), MEMBER_ADDRESSES: [alice, other, bob, spare].join(",") });
+  const get = (auth: string, path: string) => worker.fetch(request(path, {}, auth), runtime());
+  const change = (auth: string, path: string, method: string, value: unknown) =>
+    worker.fetch(request(path, asJson(method, value), auth), runtime());
+  const create = (login: string, addresses: string[]) => change(token, users, "POST", { login, addresses });
+  let a: string, b: string, aliceId: string;
+  beforeAll(async () => {
+    a = await signed(aliceLogin.toUpperCase(), { sub: "person-a" });
+    b = await signed(bobLogin, { sub: "person-b" });
+  });
+  beforeEach(async () => {
+    await env.MAIL_DB.batch([
+      env.MAIL_DB.prepare("DELETE FROM mailboxes WHERE user_id<>'owner'"),
+      env.MAIL_DB.prepare("DELETE FROM workspace_users WHERE id<>'owner'"),
+    ]);
+    const first = await create(aliceLogin, [alice, other]);
+    expect(first.status).toBe(201);
+    aliceId = (await first.json<{ id: string }>()).id;
+    expect((await create(bobLogin, [bob])).status).toBe(201);
+  });
+
+  it("binds an exact independent login to one Access subject, rechecking membership on assets and APIs", async () => {
+    const session = await (await get(a, "/api/session")).json();
+    expect(session).toMatchObject({ admin: false, owner: aliceLogin, addresses: [alice, other], workspace: `${aliceId}:1` });
+    expect(JSON.stringify(session)).not.toContain(bob);
+    expect(await (await get(token, "/api/session")).json()).toMatchObject({ admin: true, addresses: mailboxAddresses(env) });
+    for (const auth of [
+      await signed(aliceLogin, { sub: "replacement" }), await signed(bobLogin, { sub: "person-a" }),
+      await signed(env.OWNER_EMAIL, { sub: "replacement" }), await signed("uninvited@example.net", { sub: "stranger" }),
+      await signed(aliceLogin, { sub: "" }),
+    ]) {
+      expect((await get(auth, "/")).status).toBe(403);
+      expect((await get(auth, "/api/session")).status).toBe(403);
+    }
+    expect((await get(b, "/office/edit")).status).toBe(200);
+    expect((await get(b, users)).status).toBe(403);
+    expect((await change(a, users, "POST", { login: "extra@example.net", addresses: [spare] })).status).toBe(403);
+    expect((await change(b, `${users}/${aliceId}`, "PATCH", { active: false, revision: 1 })).status).toBe(403);
+    expect((await worker.fetch(request("/api/calendar/events", { headers: { "X-Flare-Workspace": "owner:1" } }, a), runtime())).status).toBe(401);
+    expect((await worker.fetch(request("/api/session", {}, a), { ...runtime(), MEMBER_ADDRESSES: bob })).status).toBe(403);
+    expect((await worker.fetch(request("/api/session", {}, a), { ...runtime(), OWNER_EMAIL: aliceLogin })).status).toBe(403);
+    expect((await worker.fetch(request("/api/session"), { ...runtime(), MEMBER_ADDRESSES: `me@example.com,${alice}` })).status).toBe(503);
+  });
+
+  it("requires the workspace on AJAX requests from pre-upgrade tabs after session bootstrap", async () => {
+    const headers = { "X-Requested-With": "XMLHttpRequest" };
+    const bootstrap = await worker.fetch(request("/api/session", { headers }, a), runtime());
+    expect(bootstrap.status).toBe(200);
+    const { workspace } = await bootstrap.json<{ workspace: string }>();
+    const options = { ...asJson("PUT", { ...payload, from: alice }), headers: { ...headers, "Content-Type": "application/json" } };
+    expect((await worker.fetch(request("/api/drafts/legacy-tab", options, a), runtime())).status).toBe(401);
+    expect((await worker.fetch(request("/api/messages", { headers }, a), runtime())).status).toBe(401);
+    expect((await worker.fetch(request("/api/messages", { headers: { ...headers, "X-Flare-Workspace": workspace } }, a), runtime())).status).toBe(200);
+    expect(await env.MAIL_DB.prepare("SELECT COUNT(*) AS n FROM drafts").first("n")).toBe(0);
+  });
+
+  it("reserves logins and aliases transactionally and keeps the owner and forbidden addresses out of the pool", async () => {
+    for (const login of [env.OWNER_EMAIL, env.FORWARD_TO, bob, "alias@example.org", "*@example.net"]) {
+      expect((await create(login, [spare])).status).toBe(400);
+    }
+    for (const list of [[], [spare, spare.toUpperCase()], ["me@example.com"], ["unlisted@example.com"]]) {
+      expect((await create("third@example.net", list)).status).toBe(400);
+    }
+    expect((await create(aliceLogin.toUpperCase(), [spare])).status).toBe(409);
+    expect((await create("third@example.net", [spare, alice])).status).toBe(409);
+    const directory = await (await get(token, users)).json<{ available: string[]; users: unknown[] }>();
+    expect(directory.available).toEqual([spare]);
+    expect(directory.users).toHaveLength(2);
+    const attempts = await Promise.all(["third@example.net", "fourth@example.net"].map((login) => create(login, [spare])));
+    expect(attempts.map((response) => response.status).sort()).toEqual([201, 409]);
+    expect(await env.MAIL_DB.prepare("SELECT COUNT(*) AS n FROM workspace_users").first("n")).toBe(4);
+    expect((await change(token, `${users}/owner`, "PATCH", { active: false, revision: 1 })).status).toBe(404);
+  });
+
+  it("routes identical MIME by envelope recipient and isolates FTS, counts, attachments, details and bulk edits", async () => {
+    const mime = createMimeMessage();
+    mime.setSender("writer@example.net");
+    mime.setTo("me@example.com");
+    mime.setSubject("Private blueberry");
+    mime.addMessage({ contentType: "text/plain", data: "Confidential body" });
+    mime.addAttachment({ filename: "test.txt", contentType: "text/plain", encoding: "base64", data: btoa("proof") });
+    const raw = mime.asRaw();
+    const incoming = [inbound(alice.toUpperCase(), raw), inbound(bob, raw), inbound("me@example.com", raw)];
+    for (const message of incoming) await receiveEmail(message, runtime());
+    const [aId, bId, ownerId] = queued.map((job) => job.id);
+    expect(new Set([aId, bId, ownerId]).size).toBe(3);
+    expect(incoming[0].forward).not.toHaveBeenCalled();
+    expect(incoming[1].forward).not.toHaveBeenCalled();
+    expect(incoming[2].forward).toHaveBeenCalledWith(env.FORWARD_TO);
+    for (const job of queued) await ingestEmail(job.id, runtime());
+    for (const [auth, id] of [[a, aId], [b, bId], [token, ownerId]]) {
+      for (const query of ["", "?folder=all&q=blue&domain=example.com", "?unread=1&attachments=1"]) {
+        expect(await (await get(auth, `/api/messages${query}`)).json()).toMatchObject({ messages: [{ id }], hasMore: false });
+      }
+      expect(await (await get(auth, "/api/stats")).json()).toEqual({ drafts: 0, folders: [{ folder: "inbox", total: 1, unread: 1 }] });
+      expect((await get(auth, `/api/messages/${id}/attachments/${id}-0`)).status).toBe(200);
+      for (const foreign of [aId, bId, ownerId].filter((value) => value !== id)) {
+        const path = `/api/messages/${foreign}`;
+        for (const suffix of ["", "/raw", `/attachments/${foreign}-0`, `/inline/${foreign}-0`]) {
+          expect((await get(auth, path + suffix)).status).toBe(404);
+        }
+        expect((await change(auth, path + "/open", "POST", {})).status).toBe(404);
+        expect((await change(auth, path, "PATCH", { unread: false })).status).toBe(404);
+        expect((await change(auth, "/api/messages/bulk", "POST", { ids: [id, foreign], changes: { folder: "trash" } })).status).toBe(404);
+      }
+    }
+    for (const path of ["/api/stats", "/api/messages", "/api/drafts"]) {
+      expect((await get(b, `${path}?mailbox=${alice}`)).status).toBe(400);
+      expect((await get(b, `${path}?domain=example.org`)).status).toBe(400);
+    }
+    expect(await env.MAIL_DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE folder='inbox' AND unread=1").first("n")).toBe(3);
+    await change(a, `/api/messages/${aId}`, "PATCH", { unread: false, folder: "archive" });
+    expect(await (await get(b, "/api/stats")).json()).toMatchObject({ folders: [{ folder: "inbox", total: 1, unread: 1 }] });
+  });
+
+  it("never uses the owner's forward for unassigned mail or a member storage failure", async () => {
+    const unassigned = inbound(spare);
+    await receiveEmail(unassigned, runtime());
+    expect(unassigned.setReject).toHaveBeenCalledOnce();
+    expect(unassigned.forward).not.toHaveBeenCalled();
+    const message = inbound(alice);
+    const broken = { ...runtime(), MAIL_BUCKET: { put: async () => { throw new Error("Offline"); } } as unknown as R2Bucket };
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try { await expect(receiveEmail(message, broken)).rejects.toThrow("Offline"); }
+    finally { log.mockRestore(); }
+    expect(message.forward).not.toHaveBeenCalled();
+    expect(queued).toHaveLength(0);
+  });
+
+  it("keeps matching draft IDs, sender permissions, rate limits and send retries independent", async () => {
+    const id = "shared-draft-01", path = `/api/drafts/${id}`;
+    const key = "same-client-send-key";
+    const submit = (auth: string, from: string, sendKey = key) => worker.fetch(
+      sendRequest(sendKey, { from, draftId: id }, true, auth), { ...runtime(), DAILY_SEND_LIMIT: "1" });
+    for (const [auth, from] of [[a, alice], [b, bob], [token, "me@example.com"]]) {
+      expect((await change(auth, path, "PUT", { ...payload, from, text: from })).status).toBe(200);
+      expect(await (await get(auth, "/api/drafts")).json()).toMatchObject({ drafts: [{ id, from, text: from }] });
+      expect(await (await get(auth, "/api/stats")).json()).toMatchObject({ drafts: 1 });
+    }
+    for (const [auth, from] of [[a, bob], [b, alice], [token, alice], [a, "me@example.com"]]) {
+      expect((await change(auth, path, "PUT", { ...payload, from })).status).toBe(403);
+      expect((await submit(auth, from)).status).toBe(403);
+    }
+    expect((await submit(a, other)).status).toBe(202);
+    expect(await (await get(a, "/api/drafts")).json()).toMatchObject({ drafts: [] });
+    expect(await (await get(b, "/api/drafts")).json()).toMatchObject({ drafts: [{ text: bob }] });
+    await change(a, path, "DELETE", {});
+    expect(await (await get(token, "/api/drafts")).json()).toMatchObject({ drafts: [{ text: "me@example.com" }] });
+    expect((await submit(b, bob)).status).toBe(202);
+    expect((await submit(token, "me@example.com")).status).toBe(202);
+    expect((await submit(a, alice, "different-send-key-2")).status).toBe(429);
+    expect(await (await submit(b, bob)).json()).toMatchObject({ duplicate: true, id: queued[1].id });
+    expect(new Set(queued.map((job) => job.id)).size).toBe(3);
+    for (const job of queued) await sendQueued(job.id, runtime());
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ from: other }));
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ from: bob }));
+  });
+
+  it("applies only the recipient's spam rules and allows identical patterns for other users", async () => {
+    const path = "/api/spam/rules";
+    const rule = { field: "sender", operator: "equals", pattern: "sender@example.net", action: "reject" };
+    const response = await change(a, path, "POST", rule);
+    const id = (await response.json<{ rule: { id: string } }>()).rule.id;
+    expect(await (await get(b, path)).json()).toEqual({ rules: [] });
+    expect((await change(b, path, "POST", { ...rule, action: "spam" })).status).toBe(201);
+    expect((await change(b, `${path}/${id}`, "PATCH", { enabled: false })).status).toBe(404);
+    expect((await change(token, `${path}/${id}`, "DELETE", {})).status).toBe(404);
+    const reject = inbound(other);
+    await receiveEmail(reject, runtime());
+    expect(reject.setReject).toHaveBeenCalledOnce();
+    await receiveEmail(inbound(bob), runtime());
+    await receiveEmail(inbound(), runtime());
+    expect(await (await get(b, "/api/stats")).json()).toMatchObject({ folders: [{ folder: "spam", total: 1 }] });
+    expect(await (await get(token, "/api/stats")).json()).toMatchObject({ folders: [{ folder: "inbox", total: 1 }] });
+  });
+
+  it("blocks suspended users and stops queued sends even after reactivation or a sender configuration change", async () => {
+    const submit = (key: string) => worker.fetch(sendRequest(key, { from: alice }, false, a), runtime());
+    const patch = (active: boolean, revision: number) => change(token, `${users}/${aliceId}`, "PATCH", { active, revision });
+    expect((await submit("before-suspension")).status).toBe(202);
+    expect((await patch(false, 1)).status).toBe(200);
+    expect((await patch(true, 1)).status).toBe(409);
+    for (const path of ["/", "/api/session", "/api/messages", "/api/drive/files"]) expect((await get(a, path)).status).toBe(403);
+    expect((await submit("during-suspension")).status).toBe(403);
+    const message = inbound(alice);
+    await receiveEmail(message, runtime());
+    expect(message.setReject).toHaveBeenCalledOnce();
+    expect(message.forward).not.toHaveBeenCalled();
+    expect((await create("other@example.net", [alice])).status).toBe(409);
+    expect((await patch(true, 2)).status).toBe(200);
+    await sendQueued(queued[0].id, runtime());
+    expect((await submit("after-suspension-1")).status).toBe(202);
+    await sendQueued(queued[1].id, { ...runtime(), MEMBER_ADDRESSES: bob });
+    expect(send).not.toHaveBeenCalled();
+    expect(await env.MAIL_DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE error_code='SENDER_DISABLED'").first("n")).toBe(2);
+    expect((await submit("after-suspension-2")).status).toBe(202);
+    await sendQueued(queued[2].id, runtime());
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it("scopes timed meetings, all-day events, retries, edits and deletes even when event IDs coincide", async () => {
+    const endpoint = "/api/calendar/events", path = `${endpoint}/${crypto.randomUUID()}`;
+    const range = `${endpoint}?from=2027-01-01&to=2027-01-31`;
+    const event = { title: "Alice meeting", notes: "Private", location: "https://demo.orange.cloudflare.dev/private",
+      start: "2027-01-01T10:00:00.000Z", end: "2027-01-01T11:00:00.000Z", allDay: false, version: 0 };
+    expect((await change(a, path, "PUT", event)).status).toBe(201);
+    expect((await change(b, path, "PUT", { ...event, version: 1 })).status).toBe(409);
+    expect((await change(b, path, "DELETE", { version: 1 })).status).toBe(409);
+    expect(await (await get(b, range)).json()).toMatchObject({ events: [] });
+    const day = { ...event, title: "Bob day", location: "", allDay: true, start: "2027-01-01", end: "2027-01-02" };
+    expect((await change(b, path, "PUT", day)).status).toBe(201);
+    expect((await change(b, path, "PUT", day)).status).toBe(200);
+    expect(await (await get(token, range)).json()).toMatchObject({ events: [] });
+    expect(await (await get(a, range)).json()).toMatchObject({ events: [{ title: event.title }] });
+    expect(await (await get(b, range)).json()).toMatchObject({ events: [{ title: day.title }] });
+    await change(b, path, "DELETE", { version: 1 });
+    expect(await (await get(a, range)).json()).toMatchObject({ events: [{ title: event.title }] });
+  });
+
+  it("isolates Drive and Office downloads, search, trash and writes across real account IDs", async () => {
+    const endpoint = "/api/drive/files", path = `${endpoint}/${crypto.randomUUID()}`;
+    const put = (auth: string, version: number) => worker.fetch(request(path, {
+      method: "PUT", body: "Private notes", headers: {
+        "Content-Type": "application/octet-stream", "X-Flare-Name": "Notes.txt", "X-Flare-Version": `${version}`,
+      },
+    }, auth), runtime());
+    expect((await put(a, 0)).status).toBe(201);
+    for (const auth of [token, b]) {
+      expect(await (await get(auth, `${endpoint}?q=notes&view=office`)).json()).toMatchObject({ files: [] });
+      expect((await get(auth, path)).status).toBe(404);
+      expect((await get(auth, `${path}/download?version=1`)).status).toBe(404);
+      expect((await put(auth, 1)).status).toBe(409);
+      expect((await change(auth, path, "PATCH", { version: 1, trashed: true })).status).toBe(409);
+    }
+    expect(new TextDecoder().decode(await (await get(a, `${path}/download`)).arrayBuffer())).toBe("Private notes");
+    expect((await change(a, path, "PATCH", { version: 1, trashed: true })).status).toBe(200);
+    expect((await change(b, path, "DELETE", { version: 2 })).status).toBe(409);
+    expect(await (await get(b, `${endpoint}?view=trash`)).json()).toMatchObject({ files: [] });
+    expect(await (await get(a, `${endpoint}?view=trash`)).json()).toMatchObject({ files: [{ name: "Notes.txt" }] });
   });
 });

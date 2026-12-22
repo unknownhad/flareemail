@@ -5,7 +5,7 @@ Private mail, calendar, files and document editing for your domains, running on 
 Flaremail is an independent project unrelated to similarly named mail apps. `flareemail` is the repository; `emailflare` is the legacy package name.
 
 Flaremail uses Workers, Email Routing, Email Sending, D1, R2, Queues and Access.
-It supports one owner with multiple addresses. There is no mail server or
+It supports multiple people with separate private workspaces. There is no mail server or
 external SMTP service to maintain.
 
 ## Before you route real mail
@@ -18,8 +18,8 @@ changes end Gmailify and POP fetching from other accounts in Gmail on the web.
   before switching providers. Verify Cloudflare Email Routing's MX, SPF and DKIM
   records, keeping one SPF record per hostname. Test owner-only access, then
   [connect one address](docs/INSTALLER.md#5-connect-receiving-addresses) and check delivery.
-- **From addresses:** Sending is off by default. The owner can send only from
-  exact addresses in `MAILBOX_ADDRESSES`. [Enabling sending](docs/INSTALLER.md#6-enable-sending)
+- **From addresses:** Sending is off by default. Each person can use only their assigned
+  addresses. [Enabling sending](docs/INSTALLER.md#6-enable-sending)
   copies the **entire list** to the [binding's `allowed_sender_addresses`](https://developers.cloudflare.com/email-service/configuration/send-bindings/),
   even if you've connected only one address for receiving.
   A catch-all or forwarding rule grants no sending rights.
@@ -45,7 +45,8 @@ changes end Gmailify and POP fetching from other accounts in Gmail on the web.
 - Search across sender names, sender addresses, subjects and indexed plain text.
 - Compose, reply, reply all, plain-text forwarding, To/Cc/Bcc, attachments and original `.eml` downloads.
 - Unread and total Inbox counts, high-contrast unread markers, and combinable **Unread** and **Attachments** filters.
-- Read/unread, star, archive, spam and reversible Trash actions, including page-scoped bulk selection.
+- Read/unread, star, archive and bulk actions. Mail in Trash expires after **90 days** and Spam after **30 days**.
+- Lightweight SPF/DKIM filtering using Cloudflare's receiving MX results, alongside personal spam rules.
 - Flare Calendar with month, week and agenda views, private timed and all-day events, `.ics` export and **Add to calendar** from a message.
 - A shared app bar, mobile tabs, compact inbox view and keyboard calendar navigation.
 - Flare Calls links, calendar scheduling and upcoming calls via [Cloudflare Meet](https://github.com/cloudflare/meet) (formerly Orange Meets). **Meetings use Cloudflare's public demo. Anyone with a link can join.**
@@ -54,8 +55,8 @@ changes end Gmailify and POP fetching from other accounts in Gmail on the web.
 - Split reading or a full-width panel with double-click and **Expand message**.
 - Light, dark and system themes with five accent colors.
 - Inbox refresh every ten seconds, and when you return to the tab or reconnect.
-- An optional forwarding copy to a verified address.
-- Owner login through Cloudflare Access, with JWT verification in the Worker.
+- An optional forwarding copy for the original owner's mail only.
+- Individual Cloudflare Access logins, exclusive mailbox assignments and owner controls for adding or suspending members.
 - Sandboxed formatted email, bounded attached-image previews, and per-message consent before external images load. Scripts, active links and other remote resources remain blocked.
 - A local setup wizard with Cloudflare OAuth and API-token options.
 
@@ -112,11 +113,23 @@ Stop the installer when finished. The mailbox runs on Cloudflare without it. Kee
 
 See [docs/INSTALLER.md](docs/INSTALLER.md) for token permissions, Access configuration, retries, rollback and manual installation.
 
+## Multiple users
+
+Keep `MAILBOX_ADDRESSES` for the owner. Put fresh member addresses in
+`MEMBER_ADDRESSES`. In **Manage users**, assign each person one or more
+addresses and an independent login email. Allow those exact logins in
+Cloudflare Access and route the addresses to the Worker. Each person sees
+only their own mail, drafts, rules, calendar, Drive and Office files.
+
+Read the [upgrade and onboarding steps](docs/INSTALLER.md#private-user-accounts)
+before granting access. Existing mail stays with the owner. Never roll back
+to a single-user Worker on a database containing member data.
+
 ## Usage and safety
 
-Flaremail is a single-user beta, not a shared mail service. Opening a message
-marks it read; **Mark as unread** restores its unread state. Trash keeps the
-original message and attachments.
+Flaremail is in beta. Opening a message
+marks it read; **Mark as unread** restores its unread state. Move mail out of
+Spam or Trash before expiry to keep the message and its attachments.
 
 External images load only when you allow them for that message view. Loading
 them can reveal your IP, site cookies and that you opened the email. Some
@@ -133,9 +146,9 @@ Incoming mail -> Email Routing -> Worker
                                   |-> R2: original MIME
                                   |-> D1: message index
                                   |-> Queue -> parser -> R2: bodies and attachments
-                                  `-> optional forwarding copy
+                                  `-> optional forwarding copy (owner mail only)
 
-Browser -> Access -> Worker: JWT, owner and origin checks -> UI/API -> D1 + R2
+Browser -> Access -> Worker: JWT, membership and origin checks -> UI/API -> D1 + R2
 
 Compose -> D1: send reservation -> R2: archive -> Queue -> Email Sending
 Calendar -> Access -> Worker -> D1: personal events
@@ -148,7 +161,7 @@ Queues contain message IDs, not mail bodies. R2 has no public URL or bucket doma
 This is not end-to-end encryption. Cloudflare and account administrators can access stored messages.
 
 The five apps share one Worker and Access policy. Only the Meet room itself opens outside the private workspace.
-See [usage](docs/USAGE.md#flare-calendar) and [multi-user options](docs/ARCHITECTURE.md#multi-user-assessment).
+See [usage](docs/USAGE.md#flare-calendar) and [account isolation](docs/ARCHITECTURE.md#private-workspaces).
 
 ## Search
 
@@ -198,6 +211,9 @@ For an existing installation, [back up D1 and R2](#mailbox-export-and-backup) an
 deploying the updated Worker. `0003_mail_counts.sql` initializes folder counts
 from your existing mail and keeps them updated. `0004_calendar.sql` creates
 the personal events table. `0005_drive.sql` adds file metadata and deferred R2 cleanup.
+`0006_private_workspaces.sql` assigns existing data to the original owner and adds user accounts.
+`0007_mail_retention.sql` starts a full retention period for existing Spam and Trash.
+Check the [cleanup schedule](docs/INSTALLER.md#mail-cleanup) when upgrading.
 The setup wizard runs migrations on new installs. Prepare the optional [Office runtime](docs/USAGE.md#enabling-the-office-engine) in each checkout before builds that should include it.
 
 ```sh
@@ -212,11 +228,11 @@ Review migrations before running `db:remote`. Token-based CLI deployments need `
 
 - No conversation view, labels, general-purpose rules, contacts or scheduled sending yet.
 - Forwarding quotes plain text. Reattach any files manually. Calendar supports one personal calendar; recurrence, invitations, reminders and provider sync are not implemented.
-- Spam rules support sender/subject matching now. Source-IP rules are stored for trusted future adapters only because the current email event does not expose a trusted source IP.
+- SPF and DKIM failures can flag mail for review. Authentication cannot identify every spam message. Source-IP rules require a trusted runtime source IP, currently unavailable.
 - External images require per-view consent; the browser then contacts those servers directly, revealing IP/open information and potentially site cookies. Known trackers are filtered, but arbitrary images can still track. Other remote resources and active links stay blocked.
-- No IMAP/POP service, mail-history importer, multi-user hosting or offline cache.
+- No IMAP/POP service, mail-history importer, shared inboxes or offline cache.
 - Drafts save text and recipients, not attachments. Reattach files when reopening them.
-- Mail Trash is retained indefinitely. Drive has its own Trash and a confirmed permanent-delete action.
+- Mail expiry removes original messages, bodies and attachments. Drive has its own Trash and a confirmed permanent-delete action.
 - Office edits trusted documents up to 16 MiB and text files up to 1 MiB. Larger files can be stored and downloaded from Drive. Formatting, fonts and advanced features can change on export. Keep backups of important files. There is no simultaneous editing or version history.
 - Message display is capped at 2,097,152 UTF-16 code units each for text and HTML. Original MIME is retained.
 - Inbound MIME parsing is bounded by message size, aggregate headers, part count, nesting depth and forwarded-address count; malformed mail remains available as the original `.eml`.
@@ -267,12 +283,14 @@ files and attachments. Test recovery in isolation with sending disabled.
   overwrites D1 in place using up to 7 days of history on Workers Free or
   30 days on Workers Paid. Restore missing R2 files separately under their original keys.
 - **Rebuilding from the archive:** D1 cannot import this dump directly. Apply
-  the matching migrations to an empty database. Transfer `messages` before
-  `attachments`, then `drafts`, `spam_rules`, `calendar_events`, `drive_files`,
-  `rate_limits` and `drive_cleanup`. Let the triggers rebuild `messages_fts`
+  the matching migrations to an empty database. Restore `workspace_users`
+  (update the seeded owner row), then `mailboxes`. Transfer `messages` with
+  their retention dates before `attachments`, then `drafts`, `spam_rules`,
+  `calendar_events`, `drive_files`, `rate_limits`, `retired_sends`,
+  `mail_cleanup` and `drive_cleanup`. Let the triggers rebuild `messages_fts`
   and `mail_counts`. Restore the matching R2 files under their original keys.
 
-Forwarding covers incoming mail only. `npm run export:template` exports source code
+Forwarding covers incoming owner mail only. `npm run export:template` exports source code
 and excludes mailbox data.
 
 ## Maintenance

@@ -1,14 +1,16 @@
 # Security
 
-Flaremail is a single-owner application. Cloudflare and administrators with access to the account, Worker or storage can read the mail. It is not end-to-end encrypted and has not had an independent security audit.
+Flaremail isolates individual accounts in the Worker. Cloudflare and administrators with access to the account, Worker or storage can read the mail. It is not end-to-end encrypted and has not had an independent security audit.
 
 ## Access controls
 
-Cloudflare Access should protect the entire inbox hostname. The Worker also verifies the JWT's RS256 signature, issuer, audience, expiry, required claims and exact owner email against the Access JWKS. An email header alone does not grant access. Missing Access configuration leaves the mailbox locked.
+Cloudflare Access should protect the entire inbox hostname. The Worker verifies the JWT's RS256 signature against the Access JWKS, issuer, audience, expiry and required claims. An independent exact login must have an active account. The first successful login pins its issuer and subject. An email header alone does not grant access. Missing Access configuration leaves the mailbox locked.
+
+The owner can provision and suspend members. Each address stays with one user. API access to mail, search results, drafts, rules, calendars and Drive is scoped to the verified account. Only owner mail can use the migration forward. Follow the [upgrade and recovery procedure](docs/INSTALLER.md#private-user-accounts); older Workers cannot enforce these boundaries. Keep backups private across all accounts.
 
 UI assets, API requests, original messages and attachment downloads all pass through the Worker. Alternate hostnames are rejected; `workers.dev` and preview URLs are disabled. `/healthz` is anonymous and returns no mail data.
 
-Writes require the configured Origin. Cross-site browser mutations are rejected and no wildcard CORS access is granted. Opening a message uses an explicit POST to persist read state; GET previews and downloads are read-only. Bulk mutations are limited to 50 explicit IDs and never permanently delete content. Sessions remain subject to Access expiration and revocation settings.
+Writes require the configured Origin. Cross-site browser mutations are rejected and no wildcard CORS access is granted. Opening a message uses an explicit POST to persist read state; GET previews and downloads are read-only. Bulk mutations are limited to 50 explicit IDs. Scheduled deletion removes mail after 90 days in Trash or 30 days in Spam. Independent backups and forwarded copies are unaffected. Sessions remain subject to Access expiration and revocation settings.
 
 New installer-created Access apps and owner policies use a 24-hour session.
 Existing apps need an explicit dashboard change; the Worker still rejects
@@ -81,7 +83,7 @@ Setup does not change billing, shared identity providers, existing MX records or
 
 - Review Access policies, DNS and bucket privacy after every installation.
 - Complete live login, delivery, forwarding and restore tests; installer tests mock the Cloudflare control plane.
-- Add attachment scanning, better spam handling, automated backups, retention and delivery/bounce monitoring.
+- Add attachment scanning, improved spam classification, automated backups and delivery/bounce monitoring.
 - Test recovery from queue, indexing and forwarding failures. Inbound delivery is not an exactly-once or loss-proof process.
 - Maintain dependencies and HTML-handling tests, and arrange an independent security review.
 

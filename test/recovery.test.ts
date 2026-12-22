@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { applyD1Migrations, type D1Migration } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleApi } from "../worker/api";
+import { resolveAccount } from "../worker/accounts";
 import { consumeJobs } from "../worker/jobs";
 import { receiveEmail } from "../worker/inbound";
 import type { Env, MailJob, OutboundMessage } from "../worker/types";
@@ -31,8 +32,9 @@ afterEach(() => {
   deliver.mockReset();
 });
 
-function api(path: string, init?: RequestInit) {
-  return handleApi(new Request(`${bindings.APP_ORIGIN}/api/${path}`, init), local, bindings.OWNER_EMAIL);
+async function api(path: string, init?: RequestInit) {
+  const account = await resolveAccount(local, bindings.OWNER_EMAIL, bindings.ACCESS_TEAM_DOMAIN, "test-owner-id");
+  return handleApi(new Request(`${bindings.APP_ORIGIN}/api/${path}`, init), local, account);
 }
 async function downloadText(path: string) {
   return new TextDecoder().decode(await (await api(path)).arrayBuffer());
@@ -271,7 +273,7 @@ describe("stable paging across equal timestamps", () => {
       VALUES (?, ?, 'Plan.txt', ?, 42, 1000, 1)`);
     const insertDraft = db.prepare("INSERT INTO drafts(id,payload_json,updated_at) VALUES (?,?,1000)");
     await db.batch(ids.map((id) => mail.bind(id, draft.from)));
-    await db.batch(ids.map((id) => file.bind(id, bindings.OWNER_EMAIL, `drive/${id}/revision`)));
+    await db.batch(ids.map((id) => file.bind(id, "owner", `drive/${id}/revision`)));
     await db.batch(ids.map((id) => insertDraft.bind(id, JSON.stringify({ ...draft, draftId: id }))));
     await insertDraft.bind("other-mailbox", JSON.stringify({ ...draft, from: "other@example.org" })).run();
     const pages = async (offset: number) => {
@@ -297,7 +299,7 @@ describe("stable paging across equal timestamps", () => {
 
   it("keeps calendar events past the 200th row in a combined iCalendar export", async () => {
     const ids = Array.from({ length: 201 }, () => crypto.randomUUID());
-    const insert = db.prepare(`INSERT INTO calendar_events VALUES (?, 1, 'Planning', '', '', 1, '2028-02-29', '2028-03-01')`);
+    const insert = db.prepare(`INSERT INTO calendar_events VALUES (?, 1, 'Planning', '', '', 1, '2028-02-29', '2028-03-01', 'owner')`);
     await db.batch(ids.map((id) => insert.bind(id)));
     const page = async (offset: number) => (await api(`calendar/events?from=2028-02-01&to=2028-03-01&offset=${offset}`))
       .json<{ events: CalendarEvent[]; hasMore: boolean }>();
