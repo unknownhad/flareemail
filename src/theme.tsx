@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
 
 type ThemePreference = "system" | "light" | "dark";
 type Theme = "light" | "dark";
@@ -49,16 +49,20 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const theme = preference === "system" ? (systemDark ? "dark" : "light") : preference;
   useLayoutEffect(() => applyTheme(theme), [theme]);
   useLayoutEffect(() => { document.documentElement.dataset.accent = accent; }, [accent]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const media = matchMedia(DARK_QUERY);
     const changed = () => setSystemDark(media.matches);
     const stored = (event: StorageEvent) => {
       if (event.key === STORAGE_KEY || event.key === null) setValue(readPreference());
       if (event.key === ACCENT_KEY || event.key === null) setColor(readAccent());
     };
-    changed();
     media.addEventListener("change", changed);
     window.addEventListener("storage", stored);
+    // Another tab can change settings between the initial read and mount.
+    // Reconcile after subscribing so no startup update is missed.
+    changed();
+    setValue(readPreference());
+    setColor(readAccent());
     return () => {
       media.removeEventListener("change", changed);
       window.removeEventListener("storage", stored);

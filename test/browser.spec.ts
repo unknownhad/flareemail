@@ -1576,6 +1576,29 @@ test("system theme follows OS changes while an explicit preference does not", as
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 });
 
+test("appearance updates during startup reach the first workspace render", async ({ page }) => {
+  const state = await fixtures(page);
+  // Simulate another tab changing preferences after the initial storage
+  // read, while the workspace is still waiting for its session.
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector(".gate-screen")) return;
+      observer.disconnect();
+      for (const [key, newValue] of [["flaremail.theme", "dark"], ["flaremail.accent", "Ocean"]]) {
+        localStorage.setItem(key, newValue);
+        window.dispatchEvent(new StorageEvent("storage", { key, newValue, storageArea: localStorage }));
+      }
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  });
+  await page.goto("/");
+  await expect(page.getByLabel("Color theme")).toHaveValue("dark");
+  await expect(page.getByRole("button", { name: "Ocean accent" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator("html")).toHaveAttribute("data-accent", "Ocean");
+  expect(state.errors).toEqual([]);
+});
+
 test("theme changes synchronize across tabs", async ({ page, context }) => {
   await fixtures(page);
   await page.goto("/");
@@ -1585,6 +1608,8 @@ test("theme changes synchronize across tabs", async ({ page, context }) => {
   await page.getByRole("combobox", { name: "Color theme" }).selectOption("dark");
   await expect(other.getByRole("combobox", { name: "Color theme" })).toHaveValue("dark");
   await expect(other.locator("html")).toHaveAttribute("data-theme", "dark");
+  await other.getByRole("button", { name: "Iris accent" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-accent", "Iris");
   await other.getByRole("combobox", { name: "Color theme" }).selectOption("light");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await other.close();
