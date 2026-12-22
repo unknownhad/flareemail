@@ -445,6 +445,27 @@ test("Drive retries one part, reports progress on a phone and keeps a large docu
   expect(state.errors).toEqual([]);
 });
 
+test("Drive rejects a multipart confirmation with the wrong size", async ({ page }) => {
+  const state = await fixtures(page);
+  const size = 2 * drivePartSize + 1;
+  await page.route("**/api/drive/files/*/upload**", (route) => {
+    const request = route.request();
+    if (request.method() === "POST") return route.fulfill({ json: { nonce: "example", uploadId: "example-upload" } });
+    return route.fulfill({ json: { etag: `part-${new URL(request.url()).searchParams.get("part")}` } });
+  });
+  await page.route("**/api/drive/files/*/complete", (route) => {
+    const id = new URL(route.request().url()).pathname.split("/")[4];
+    const file = { id, version: 1, name: "Sample recording.docx", size: size - 1, modified: Date.now(), trashed: false, starred: false };
+    return route.fulfill({ status: 201, json: { file } });
+  });
+  await page.goto("/drive");
+  await selectLargeFile(page, size);
+  await expect(page.getByRole("alert")).toContainText("Couldn't confirm the upload");
+  await expect(page.getByText(/uploaded to Drive/)).toHaveCount(0);
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
+  expect(state.errors).toEqual([]);
+});
+
 test("Drive rejects oversized files before transfer and cancels partial uploads without publishing", async ({ page }) => {
   const state = await fixtures(page);
   let aborted = false;

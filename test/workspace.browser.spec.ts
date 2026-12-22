@@ -158,6 +158,22 @@ test("a partial multi-file upload reports exactly what succeeded and never submi
   await expect(page.getByLabel("Document text")).toHaveValue("first");
 });
 
+test("Drive stops the upload queue when a 201 response omits the file", async ({ page, workspace }) => {
+  await page.goto("/drive");
+  const uploads: string[] = [];
+  await page.route("**/api/drive/files/*", (route) => {
+    uploads.push(route.request().headers()["x-flare-name"]);
+    return route.fulfill({ status: 201, json: {} });
+  });
+  await page.getByLabel("Choose files").setInputFiles(["first.txt", "second.txt"].map((name) => ({
+    name, buffer: Buffer.from(name), mimeType: "text/plain",
+  })));
+  await expect(page.getByRole("alert")).toContainText("first.txt: Couldn't confirm the upload");
+  await expect(page.getByText(/uploaded to Drive/)).toHaveCount(0);
+  expect(uploads).toEqual(["first.txt"]);
+  expect(await workspace.db.prepare("SELECT count(*) FROM drive_files").first("count(*)")).toBe(0);
+});
+
 test("a stale rename cannot overwrite a newer name, and Escape keeps the newer revision", async ({ page, workspace }) => {
   await page.goto("/drive");
   await page.getByLabel("Choose files").setInputFiles({ name: "Initial.txt", buffer: Buffer.from("original"), mimeType: "text/plain" });
@@ -193,6 +209,55 @@ test("a truncated Drive download never attaches a partial copy or drops the mess
   await expect(dialog.getByRole("alert")).toContainText("Drafts currently save text only");
   await expect(dialog.getByLabel("Message", { exact: true })).toHaveValue("Ready to review.");
   expect(workspace.jobs).toEqual([]);
+});
+
+test("Office keeps text downloadable and can save a copy after an unconfirmed save", async ({ page, workspace }) => {
+  await page.goto("/office/edit?new=txt");
+  const text = page.getByLabel("Document text");
+  const draft = "Keep these unsaved notes.\nSecond line.";
+  await page.route("**/api/drive/files/*", (route) => route.fulfill({ status: 201, json: {} }), { times: 1 });
+  await page.getByLabel("File name").fill("Planning");
+  await text.fill(draft);
+  const firstSave = page.waitForRequest("**/api/drive/files/*");
+  await page.getByRole("button", { name: "Save to Drive" }).click();
+  const firstId = (await firstSave).url().split("/").at(-1);
+  await expect(page.getByRole("alert")).toContainText("Couldn't confirm the upload");
+  await expect(page.locator(".edit-status")).toHaveText("Unsaved changes");
+  await expect(page.getByLabel("Autosave")).not.toBeChecked();
+  await expect(text).toHaveValue(draft);
+  await expect(page).toHaveURL(/\/office\/edit\?new=txt$/);
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download", exact: true }).click();
+  expect(await readFile(await (await download).path(), "utf8")).toBe(draft);
+  await page.getByRole("button", { name: "Save a copy" }).click();
+  await expect(page.locator(".edit-status")).toHaveText("Editing the saved copy");
+  const copy = await workspace.db.prepare("SELECT id, name, version FROM drive_files").first();
+  expect(copy).toMatchObject({ name: "Planning (copy).txt", version: 1 });
+  expect(copy?.id).not.toBe(firstId);
+  await page.reload();
+  await expect(text).toHaveValue(draft);
+});
+
+test("Office rejects a stale save acknowledgement and retries against the original revision", async ({ page, workspace }) => {
+  await page.goto("/office/edit?new=txt");
+  await page.getByLabel("Autosave").uncheck();
+  const text = page.getByLabel("Document text");
+  const save = page.getByRole("button", { name: "Save to Drive" });
+  await text.fill("Start");
+  await save.click();
+  await expect(page.locator(".edit-status")).toHaveText("Saved to Drive");
+  const path = `/api/drive/files/${new URL(page.url()).searchParams.get("id")}`;
+  const original = await page.evaluate(async (url) => (await fetch(url)).json(), path);
+  await page.route(`**${path}`, (route) => route.fulfill({ json: original }), { times: 1 });
+  await text.fill("Later");
+  await save.click();
+  await expect(page.getByRole("alert")).toContainText("Couldn't confirm the upload");
+  await expect(text).toHaveValue("Later");
+  await save.click();
+  await expect(page.locator(".edit-status")).toHaveText("Saved to Drive");
+  expect(await workspace.db.prepare("SELECT version FROM drive_files").first("version")).toBe(2);
+  await page.reload();
+  await expect(text).toHaveValue("Later");
 });
 
 test("Office saves a DOCX through Drive, and Mail queues a byte-for-byte copy", async ({ page, workspace }) => {
@@ -283,6 +348,48 @@ test.describe("calendar and meetings", () => {
     expect(await workspace.db.prepare("SELECT starts_at,ends_at FROM calendar_events").first()).toEqual({
       starts_at: "2026-11-01T05:30:00.000Z", ends_at: "2026-11-01T06:30:00.000Z",
     });
+  });
+
+  test("Calls uses the saved room for join, copy and email after editing the meeting location", async ({ page, workspace }) => {
+    await page.clock.setFixedTime(new Date("2027-01-04T16:00:00Z"));
+    await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async (value: string) => { document.body.dataset.copied = value; } },
+    }));
+    await page.goto("/calls");
+    await page.getByRole("button", { name: "Schedule a call" }).click();
+    const editor = page.getByRole("dialog");
+    const proposed = await editor.getByLabel("Location").inputValue();
+    const room = `${meetOrigin}/planning`;
+    await editor.getByLabel("Title").fill("Planning");
+    await editor.getByLabel("Location").fill(`${room}/room`);
+    await editor.getByRole("button", { name: "Save event" }).click();
+    const upcoming = page.getByRole("region", { name: "Upcoming calls" });
+    await expect(upcoming.getByRole("link", { name: "Join call" })).toHaveAttribute("href", room);
+    await expect(page.getByLabel("Meeting link", { exact: true })).toHaveValue(room);
+    await expect(page.locator(".meeting-panel").getByRole("link", { name: "Join call" })).toHaveAttribute("href", room);
+    await page.getByRole("button", { name: "Copy link", exact: true }).click();
+    await expect(page.locator("body")).toHaveAttribute("data-copied", room);
+    await page.getByRole("button", { name: "Email link", exact: true }).click();
+    const message = await page.getByLabel("Message", { exact: true }).inputValue();
+    expect(message).toContain(`\n${room}\n`);
+    expect(message).not.toContain(proposed);
+    expect(workspace.jobs).toEqual([]);
+  });
+
+  test("Calls clears the proposed room when the saved event has a plain location", async ({ page, workspace }) => {
+    await page.goto("/calls");
+    await page.getByRole("button", { name: "Create link" }).click();
+    await page.getByRole("button", { name: "Add to calendar" }).click();
+    const editor = page.getByRole("dialog");
+    await editor.getByLabel("Title").fill("Reading group");
+    await editor.getByLabel("Location").fill("Library");
+    await editor.getByRole("button", { name: "Save event" }).click();
+    await expect(editor).toHaveCount(0);
+    await expect(page.getByLabel("Meeting link", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Join call" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Email link", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("status")).toHaveText("Event saved to your calendar.");
+    expect(await workspace.db.prepare("SELECT location FROM calendar_events").first("location")).toBe("Library");
   });
 
   test("Calls drops ended meetings while open and falls back to manual copy if clipboard access fails", async ({ page, workspace }) => {

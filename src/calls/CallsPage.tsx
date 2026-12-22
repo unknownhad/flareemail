@@ -103,8 +103,13 @@ export default function CallsPage({ session, sessionError, refresh, onRefresh }:
         })}
       </section>
     </div>
-    {schedule && <EventEditor day={today} initialLocation={schedule} onClose={() => setSchedule("")} onChanged={() => {
-      setSchedule(""); setRoom(schedule); setNotice("Meeting saved to your calendar."); onRefresh();
+    {schedule && <EventEditor day={today} initialLocation={schedule} onClose={() => setSchedule("")} onChanged={(event) => {
+      const savedRoom = roomLink(event?.location ?? "");
+      setSchedule("");
+      setRoom(savedRoom);
+      setCopy("");
+      setNotice(savedRoom ? "Meeting saved to your calendar." : "Event saved to your calendar.");
+      onRefresh();
     }} />}
     {compose && <Compose session={session} initial={{ id: crypto.randomUUID(), from: session.addresses[0], to: [], cc: [], bcc: [], ...compose }}
       onClose={() => setCompose(undefined)} onSent={(message) => { setCompose(undefined); setNotice(message); }} />}

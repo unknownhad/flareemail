@@ -14,6 +14,8 @@ export function editable(file: DriveFile) {
 }
 
 type UploadOptions = { signal?: AbortSignal; onProgress?(uploaded: number): void };
+type UploadResponse = { file?: DriveFile } | null;
+const unconfirmed = "Couldn't confirm the upload. Check Drive in another tab before trying again.";
 
 async function sendPart(url: string, headers: Record<string, string>, body: Blob, signal: AbortSignal) {
   // Replacing the same numbered part is safe after a lost response.
@@ -57,18 +59,17 @@ async function multipart(path: string, metadata: Record<string, string>, body: B
     // Keep at most two slices in flight. The array preserves R2's part order.
     await Promise.all([send(), send()]);
     signal.throwIfAborted();
-    const { file } = await api<{ file: DriveFile }>(`${path}/complete`, {
+    return await api<UploadResponse>(`${path}/complete`, {
       method: "POST", headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify(etags), signal: AbortSignal.timeout(120000),
     });
-    return file;
   } catch (err) {
     controller.abort();
     // The original signal may be cancelled. R2 also expires abandoned uploads.
     void api(`${path}/upload`, { method: "DELETE", headers, keepalive: true, signal: AbortSignal.timeout(10000) })
       .catch(() => {});
     if (uploaded === body.size && err instanceof ApiError && (!err.status || err.status >= 500)) {
-      throw new Error("Couldn't confirm the upload. Refresh Drive and check for the file before trying again.");
+      throw new Error(unconfirmed);
     }
     throw err;
   }
@@ -79,11 +80,19 @@ export async function putFile(id: string, name: string, version: number, body: B
   if (body.size > driveLimit) throw new Error(`Files can be up to ${driveLimitLabel}.`);
   const path = `${driveEndpoint}/${id}`;
   const headers = { "X-Flare-Name": encodeURIComponent(name), "X-Flare-Version": String(version) };
-  if (body.size > singleUploadLimit) return multipart(path, headers, body, options);
-  const { file } = await api<{ file: DriveFile }>(path, {
-    method: "PUT", body, signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(90000)]) : AbortSignal.timeout(90000),
-    headers: { ...headers, "Content-Type": "application/octet-stream" },
-  });
+  const result = body.size > singleUploadLimit
+    ? await multipart(path, headers, body, options)
+    : await api<UploadResponse>(path, {
+      method: "PUT", body, signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(90000)]) : AbortSignal.timeout(90000),
+      headers: { ...headers, "Content-Type": "application/octet-stream" },
+    });
+  // Only advance Office's current revision or Drive's upload queue after
+  // the server confirms this exact write, even on a successful HTTP status.
+  const file = result?.file;
+  if (!file || file.id !== id || file.name !== name || file.size !== body.size || file.version !== version + 1 ||
+      file.trashed !== false || typeof file.starred !== "boolean" || !Number.isSafeInteger(file.modified)) {
+    throw new Error(unconfirmed);
+  }
   return file;
 }
 
