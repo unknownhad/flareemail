@@ -1,13 +1,45 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { posix, resolve } from "node:path";
 import { configureRepository, loadPolicy, materializeRulesets, repositorySettings, rulesetMatches, workflowSettings } from "../scripts/repository-guards.mjs";
 import { inspectCommit, inspectText } from "../scripts/scan-public.mjs";
+import { publicFiles } from "../scripts/public-files.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const policy = await loadPolicy(root);
 const expected = materializeRulesets(policy.templates, 12345);
+
+test("documentation links and headings resolve in the public source export", async () => {
+  const files = new Set(await publicFiles(root));
+  const pages = new Map();
+  for (const path of files) {
+    if (path.endsWith(".md")) pages.set(path, await readFile(resolve(root, path), "utf8"));
+  }
+  for (const [path, text] of pages) {
+    for (const [, link] of text.matchAll(/\]\(([^)]+)\)/g)) {
+      if (/^https?:\/\//.test(link)) continue;
+      const [file, anchor] = link.split("#");
+      const target = file ? posix.join(posix.dirname(path), file) : path;
+      assert.ok(files.has(target), `Missing link target in ${path}: ${link}`);
+      if (!anchor || !pages.has(target)) continue;
+      const headings = [...pages.get(target).matchAll(/^#{1,6} (.+)$/gm)].map(([, title]) =>
+        title.trim().toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, "").replaceAll(" ", "-"));
+      assert.ok(headings.includes(anchor), `Missing heading in ${path}: ${link}`);
+    }
+  }
+});
+
+test("the screenshot gallery embeds every published capture and setup shows every wizard step", async () => {
+  const gallery = await readFile(resolve(root, "docs/screenshots/README.md"), "utf8");
+  const setup = await readFile(resolve(root, "docs/QUICKSTART.md"), "utf8");
+  const images = (text) => [...text.matchAll(/!\[[^\]]+\]\(([^)]+\.png)\)/g)].map(([, src]) => src).sort();
+  const captures = (await publicFiles(root)).filter((path) => path.startsWith("docs/screenshots/") && path.endsWith(".png"));
+  assert.ok(captures.some((file) => file.includes("/mail-")));
+  assert.ok(captures.some((file) => file.includes("/setup-")));
+  assert.deepEqual(images(gallery), captures.map((path) => posix.basename(path)));
+  assert.deepEqual(images(setup), captures.filter((path) => path.includes("/setup-")).map((path) => path.slice("docs/".length)));
+});
 
 async function fakeRepository(visibility = "public") {
   const calls = [];

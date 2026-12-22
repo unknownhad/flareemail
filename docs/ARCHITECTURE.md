@@ -10,6 +10,8 @@ Tasks remains outside the active navigation.
 shared/services.ts       provider-neutral service catalog
 shared/calendar.ts       calendar event format and shared limits
 shared/drive.ts          file metadata, editable formats and limits
+shared/retention.ts      Spam and Trash retention periods
+shared/users.ts          membership directory data
 src/platform/            client shell, service navigation and shared UX
 src/MailPage.tsx          mailbox state, selection and refresh
 src/calendar/             calendar views, date conversion and shared event editor
@@ -25,6 +27,8 @@ worker/api/               one handler module per API area
 worker/inbound.ts         mail receipt and indexing
 worker/outbound.ts        mail archive and provider submission
 worker/spam.ts            spam rule validation and matching
+worker/mail-authentication.ts   Cloudflare authentication results and spam reasons
+worker/retention.ts       scheduled message expiry and R2 cleanup retries
 worker/content.ts         bounded message-link and remote-content analysis
 migrations/               append-only, feature-owned schema changes
 ```
@@ -66,29 +70,12 @@ not a server-side fetch proxy.
 All private routes require authentication and origin checks. Keep each
 service's storage queries scoped to the verified account.
 
-## Provider adapters
+## Provider boundaries
 
-Keep provider-specific code in adapters. Planned integrations can use paths such as:
-
-```text
-worker/integrations/google/calendar.ts
-worker/integrations/google/drive.ts
-worker/integrations/cloudflare/calls.ts
-```
-
-Adapters should:
-
-- request the minimum scope or capability;
-- keep refresh tokens and API credentials in private secret storage, never in
-  the repository, D1 message rows or browser local storage;
-- use stable provider IDs, ETags/sync tokens and idempotency keys;
-- isolate rate limits, retries and provider outages from mail;
-- support disconnect/revoke and expired-credential states;
-- never silently overwrite local data or delete a remote object.
-
-The local-first path is the default. A Google Calendar or Drive adapter is
-optional and must not be required for the local Calendar or mail service to
-work.
+Mail, Calendar and Drive use Cloudflare storage. Calendar and Drive have no
+Google sync or third-party account requirement. The browser connects directly
+to the public Cloudflare Meet demo when a user joins a call. The installation
+wizard keeps its Cloudflare authentication separate from mailbox data.
 
 ## Calendar and video calls
 
@@ -201,7 +188,8 @@ user. Drive checks ownership and version before serving or changing files;
 multipart keys bind upload details to that same ID. Office uses Drive, and
 Calls uses the current calendar. Meet links remain public to their holders.
 
-See [provisioning, testing and recovery](INSTALLER.md#private-user-accounts).
+See [user provisioning](INSTALLER.md#private-user-accounts) and the
+[deployment and recovery guide](DEPLOYMENT.md).
 Cloudflare resources, quotas and infrastructure administration are shared.
 
 ## Mail privacy and spam
@@ -232,17 +220,17 @@ counts and stage immutable message prefixes in `mail_cleanup`. Cleanup retries
 R2 failures independently. Each new receipt uses a fresh random message ID;
 its delivery digest deduplicates byte-identical copies for the same envelope
 recipient. Retries with changed transit headers can create another copy.
-The new ID keeps a later delivery
-safe from delayed deletion of an earlier copy. After outbound expiry,
+The new ID keeps a later delivery safe from delayed deletion of an earlier
+copy. After outbound expiry,
 `retired_sends` retains only a one-way digest of the scoped send identifier
 to prevent accidental resubmission. No message content is retained there.
 
 Message HTML is rendered through the existing DOMPurify plus sandbox path.
 Remote resource attributes, CSS URLs and tracker-like resources are removed or
 blocked initially. Only validated image sources are restored: bounded CID/data
-rasters by default, and external HTTPS images after per-view owner consent.
+rasters by default, and external HTTPS images after per-view user consent.
 No arbitrary image URL is fetched by the Worker. Validated `List-Unsubscribe` header/body targets are extracted and
-shown to the owner, but Flaremail never visits or submits them automatically.
+shown to the recipient. Flaremail never visits or submits them automatically.
 
 This is privacy hardening, not a guarantee that every sender's tracking
 technique can be detected. The original `.eml` remains available for
@@ -250,14 +238,13 @@ investigation.
 
 ## Testing contract
 
-Every future service should have:
+The [test suites](../CONTRIBUTING.md#local-checks) cover:
 
 - pure tests for validation, normalization and provider-neutral domain logic;
 - Worker tests for authentication, authorization, limits, retries and
   idempotency;
 - malformed/untrusted-content tests;
-- browser tests for the owner workflow and failure states;
-- a provider mock that proves credentials and message contents do not leak into
-  logs or public artifacts.
+- browser tests for owner and member workflows and failure states;
+- simulated provider responses and publication checks for credentials and private data.
 
-Keep planned catalog entries disabled until these tests pass.
+The deployment checks for live login and delivery are separate from CI.

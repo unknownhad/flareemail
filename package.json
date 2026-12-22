@@ -27,6 +27,7 @@
     "scan:history": "node scripts/scan-public.mjs --history",
     "repo:check": "node scripts/repository-guards.mjs",
     "repo:protect": "node scripts/repository-guards.mjs --apply",
+    "screenshots": "npm run screenshots:mailbox && npm run screenshots:setup",
     "screenshots:setup": "node scripts/capture-setup.mjs",
     "screenshots:mailbox": "node scripts/capture-mailbox.mjs",
     "export:template": "node scripts/export-template.mjs"

@@ -74,7 +74,7 @@
       <h3>Optional: enable Cloudflare sending</h3>
       <p>Cloudflare Email Sending is beta and documented as <strong>transactional-only</strong>; marketing is prohibited. Check that your intended use is supported. Sending to arbitrary recipients requires a supported paid plan and quota.</p>
       <p>Onboard every sending domain in the Cloudflare Email Service dashboard. Review SPF/DKIM/bounce MX and existing DMARC. Disable Email preview. This installer never rewrites sender DNS.</p>
-      <label class="check"><input id="permittedUse" type="checkbox"> I confirmed permitted use, plan/quota, sender DNS, Email preview settings and owner-only login.</label>
+      <label class="check"><input id="permittedUse" type="checkbox"> I confirmed permitted use, plan and quota, sender DNS, Email preview settings and access for approved logins only.</label>
       <label for="sending-confirm">Type ENABLE SENDING followed by your instance name</label><input id="sending-confirm">
       <button id="enable-sending" class="secondary">Enable sending for configured addresses</button>
     </section>

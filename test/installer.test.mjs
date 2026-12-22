@@ -413,8 +413,9 @@ test("publication scanner catches credentials/PII and permits reserved-domain fi
   assert.ok(inspectText("some private value", ["private value"]).includes("private deployment value"));
   const root = await temporary(t);
   await writePrivateJson(join(root, "package.json"), { name: "emailflare" });
-  await writeFile(join(root, "TODO.md"), "# TODO\n\n- [ ] Calendar invitations.\n");
-  assert.deepEqual(await publicFiles(root), ["TODO.md", "package.json"]);
+  await writeFile(join(root, "README.md"), "# Example installation\n");
+  await writeFile(join(root, "notes.md"), "Private notes outside the release allowlist.");
+  assert.deepEqual(await publicFiles(root), ["README.md", "package.json"]);
   assert.equal(await scanPublic(root), 2);
 });
 

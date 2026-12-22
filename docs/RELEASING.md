@@ -48,52 +48,50 @@ external contributors run, private vulnerability reporting, secret scanning
 and secret push protection. GitHub Free supports rulesets on public repos;
 private repos need a supported paid plan.
 
-## Release checklist
+## Release procedure
 
-- [ ] Choose a license and review dependency/asset attribution before calling
-  a release open source.
-  Add the approved `LICENSE` (and `NOTICE` if needed), then update package
-  metadata. No license is selected automatically.
-- [ ] Review the complete diff, staged objects, reachable Git history,
-  author/committer metadata and image contents for private data.
-- [ ] Follow the [local checks](../CONTRIBUTING.md#local-checks), including the
-  optional Office runtime, `npm run check`, `npm run test:browser:all`, `npm audit`,
-  `npm run scan:public`, `npm run scan:public -- --staged` and
-  `npm run scan:history`. Pattern scanning is not a complete secret detector.
-  In PR CI, the history scanner verifies the temporary merge's checkout SHA,
-  parents, message and GitHub committer before normalizing only its generated
-  attribution emails. All source commits and trees remain scanned; real branch
-  commits and push jobs receive no such exception.
-- [ ] Use a GitHub private/noreply email for local commits **and GitHub squash
-  merges**. Check **Settings → Emails → Keep my email addresses private** before
-  merging; a safe PR author address does not guarantee safe squash metadata.
-  Public GitHub system/bot attribution is recognized, but personal author emails
-  in real commits still block release. A metadata rewrite changes commit IDs and
-  invalidates old commit signatures; obtain approval and keep a private recovery
-  backup. Rewritten branches do not prove GitHub's cached commits or PR refs
-  have been purged; check those separately before publishing private history.
-- [ ] Review the source-only `npm run export:template` output. It contains
-  neither Git history nor configuration/mail/backups and publishes nothing.
-- [ ] Require a passing `verify` check for the latest changes and keep
-  CODEOWNERS on `main`.
-- [ ] Activate and verify rulesets. Confirm no unexpected collaborators,
-  invitations, deploy keys, GitHub Apps, Actions secrets or write tokens.
-- [ ] Use MFA/passkeys on the owner account. Check recovery methods and
-  account-authorized applications; repository settings cannot verify these.
-- [ ] Enable and test private reporting; enable secret scanning/push
-  protection and external-contributor workflow approval.
-- [ ] Inspect a fork PR before approving its workflow run. Approval to run
-  code is not approval to merge. CI has no production credentials or deploy
-  job, does not use `pull_request_target`, and does not publish mail artifacts.
-- [ ] Obtain explicit owner approval for changing visibility and publishing a
-  tag/release. Re-run `repo:check` after every safeguard change.
+### Source and attribution
 
-Test with separate owner and member accounts before enabling additional
-logins. Never revert a populated shared installation to single-user code.
-Meeting links use Cloudflare's public Meet
-demo and anyone with the link can join. Private calls, Google adapters and
-shared inboxes remain open work. Test installation, login, delivery, calendar
-persistence, Office saves and D1/R2 restoration separately from the mocked CI tests.
+Run the [local checks](../CONTRIBUTING.md#local-checks) with the optional Office
+runtime. Review the complete diff, staged objects, reachable history, author
+and committer metadata and [screenshot contents](../CONTRIBUTING.md#documentation-screenshots).
+Pattern scanning can miss private data. Inspect the output of `npm run export:template`;
+this command copies publishable source and excludes configuration, Git history,
+mail and backups. It publishes nothing.
+
+Use a GitHub noreply address for local commits **and GitHub squash merges**.
+Check **Settings → Emails → Keep my email addresses private** before merging.
+An address on the PR does not determine all squash metadata. The scanner
+recognizes GitHub system and bot attribution and blocks personal emails in
+source commits. In PR CI it checks the temporary merge's SHA, parents, message
+and GitHub committer before normalizing only its generated attribution emails.
+All source commits and trees remain scanned.
+
+A metadata rewrite changes commit IDs and invalidates old signatures. Obtain
+approval and keep a private recovery backup. Check cached commits and PR
+references separately; rewriting a branch leaves other references intact.
+
+### Approval and publication
+
+Require `verify` on the latest changes and keep CODEOWNERS on `main`. Review
+fork code before approving a workflow run. Merge approval is separate. CI has
+no production credentials, deployment job, `pull_request_target` trigger or mail
+artifacts. Review collaborators, invitations, deploy keys, installed apps,
+Actions secrets and write tokens. Confirm MFA, private reporting, recovery
+methods and authorized applications with the account owner.
+
+Run `repo:check` after every safeguard change. Changing visibility or publishing
+a tag or release requires explicit owner approval. No license has been selected.
+Any open-source release requires license and dependency attribution review,
+an approved `LICENSE`, any required notices and matching package metadata.
+
+### Deployment
+
+Use the [Cloudflare deployment guide](DEPLOYMENT.md) for migrations, live
+login, delivery, calendar and Office checks and D1/R2 recovery. Test separate
+owner and member accounts before widening access. Never revert a populated
+multi-user installation to single-user code. Calls open Cloudflare's public
+Meet demo; anyone with the room link can join.
 
 ## Temporary development dependency override
 

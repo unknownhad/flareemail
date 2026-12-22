@@ -135,7 +135,7 @@ export class MailSetup {
   async applyRoutes(id, confirmation, ownerLoginTested) {
     const plan = this.plans.get(id);
     if (!plan || plan.expires < Date.now()) throw new Error("Routing preview expired. Generate a new preview.");
-    if (confirmation !== `CONNECT ${plan.name}` || ownerLoginTested !== true) throw new Error("Confirm the selected routing changes and tested owner-only login.");
+    if (confirmation !== `CONNECT ${plan.name}` || ownerLoginTested !== true) throw new Error("Confirm the selected routes, owner login and denied access for an unlisted identity.");
     this.plans.delete(id);
     const { settings, directory, config } = await installed(this.home, plan.name);
     await this.verifyDeployment(settings, config);

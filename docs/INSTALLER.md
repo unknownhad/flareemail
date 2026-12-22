@@ -1,12 +1,18 @@
-# Installation
+# Cloudflare installation reference
+
+[Illustrated setup](QUICKSTART.md) · [Access](#3-configure-access-before-deploying) · [Receiving](#5-connect-receiving-addresses) · [Sending](#6-enable-sending) · [Users](#private-user-accounts) · [Manual deployment](#manual-installation-and-maintenance)
+
+Use this guide to create a new instance. For an existing mailbox, follow [deployment, backups and recovery](DEPLOYMENT.md). GitHub Actions runs checks only.
 
 ## 1. Before you start
 
-Use a new resource name and unused inbox subdomain. Keep existing mailbox resources separate; the installer rejects names already in use.
+Use Node.js 24+ and npm from the root of the same revision as this guide. Choose a new resource name and unused inbox subdomain. Keep existing mailbox resources separate; the installer rejects names already in use.
+
+Confirm that Workers, D1, R2 and Queues are available in the chosen account. The [template](../wrangler.example.jsonc) requests a `cpu_ms` limit of 30,000. Check [Workers plan limits](https://developers.cloudflare.com/workers/platform/limits/) and [mail processing limits](https://developers.cloudflare.com/email-service/platform/limits/) before provisioning. Large messages may exceed the Workers Free CPU budget. Review account charges first.
 
 Create or review your Cloudflare Zero Trust organization and identity provider in the dashboard. Use an independent recovery/login email with MFA. The wizard does not change account billing, organization-wide login settings or identity providers.
 
-Email Routing must be enabled on each zone before connecting receiving rules. If it is not, review the existing mail service and MX records in the Cloudflare dashboard first.
+Email Routing must be enabled on each receiving zone before connecting rules. **MX changes affect the whole domain.** Inventory every current destination and record the existing MX, SPF, DKIM, DMARC and catch-all configuration. Preserve delivery for all addresses when planning the switch. The wizard cannot import mail from another provider.
 
 For a forwarding safety copy, verify an independent destination in Cloudflare Email Routing before entering it in setup.
 
@@ -15,8 +21,9 @@ For a forwarding safety copy, verify an independent destination in Cloudflare Em
 ```sh
 npm ci
 npm run setup
-# Optional: npm run setup -- --port 8789
 ```
+
+If port 8788 is in use, choose another with `npm run setup -- --port 8789`. For [desktop LibreOffice](USAGE.md#enabling-the-office-engine), prepare the optional runtime between dependency installation and setup. The web editors are included by default.
 
 Open the full `http://127.0.0.1:…/#key=…` URL printed in the terminal. The random launch key authorizes setup API calls; it is not a Cloudflare credential. The page holds it in memory and removes it from the URL. Reopen the full launch URL after reloading.
 
@@ -58,7 +65,7 @@ Paste the token into the password field. It is sent only to the local setup proc
 
 ## 3. Configure Access before deploying
 
-In **Zero Trust → Access → Applications**, create a **Self-hosted** application:
+In **Zero Trust → Access controls → Applications**, create a **Self-hosted** application:
 
 - Domain: the exact inbox hostname, covering all paths.
 - One Allow policy with Include → Emails → your exact owner login email.
@@ -69,7 +76,7 @@ Copy the Access team URL (`https://your-team.cloudflareaccess.com`) and applicat
 
 Alternatively, an API token with Access permissions can create this application. The wizard creates and checks one exact-email policy; it refuses overlapping applications. Complete your Zero Trust organization and login-provider setup first.
 
-The Worker also checks owner identity and a signed Access JWT. Test the dashboard policy and login after deployment, even if the team URL and AUD are set correctly.
+The Worker checks the signed Access JWT and active account on each protected request. First sign-in pins the verified issuer and subject. Test the dashboard policy, the intended owner login and a denied identity after deployment. Keep the login and issuer stable.
 
 ### Change an existing 8-hour session to 24 hours
 
@@ -77,7 +84,7 @@ Updating the source does not change an existing Cloudflare Access application.
 In **Zero Trust → Access controls → Applications**, edit only the inbox app:
 
 1. Set its **Session Duration** to **24 hours** and save.
-2. Edit its owner-only Allow policy. Set **Session Duration** to **24 hours** or
+2. Edit its exact-email Allow policy. Set **Session Duration** to **24 hours** or
    **Same as application session timeout**; a policy-specific 8-hour value
    otherwise takes precedence.
 3. Sign out and sign back in to obtain a new token. A previously issued token
@@ -91,7 +98,13 @@ settings; those may independently require earlier reauthentication. See
 
 ## 4. Preview, provision and deploy
 
-Enter a fresh instance name, account ID, unused hostname, independent owner login and exact owned mailbox addresses. The automated flow supports mailbox addresses at Cloudflare zone apexes across multiple domains. More complex mail subdomain arrangements require manual configuration.
+Use **Load Cloudflare accounts** to select the account. Enter a fresh instance name (3–40 lowercase letters, digits or hyphens, starting with a letter), an unused hostname and an independent owner login. The wizard accepts addresses at the apex of each Cloudflare zone in this account. Mail subdomains require manual configuration.
+
+| Address field | Use |
+| --- | --- |
+| Exact mailbox addresses you own | 1–30 addresses for the original owner, without wildcards or display names. |
+| Private addresses for other users | Optional, unused addresses reserved for members. Assign them after deployment in **Manage users**. |
+| Optional verified safety-copy email | An independent address outside all hosted mail domains. Only incoming owner mail can produce a copy. |
 
 The preview makes no changes. To install, enter `INSTALL your-instance-name` and acknowledge the Access settings and costs.
 
@@ -105,7 +118,17 @@ Setup then:
 
 Generated configurations use `routes: []`; hostname attachment is a separate API call. This avoids Wrangler's non-interactive custom-domain flow, which can replace DNS automatically.
 
-Sending and receiving cutover remain separate. No MX or sender DNS is edited.
+The result gives the instance name, origin and private config path. Save these securely. Sending starts disabled. Connecting receiving aliases is a separate operation. The installer leaves MX records and sender DNS alone.
+
+### Verify the new instance
+
+Open the deployed URL in a fresh browser profile. Sign in as the owner and check the address list. Verify that an unlisted identity is denied in a separate profile. Run the anonymous check from the checkout you deployed:
+
+```sh
+npm run verify:private -- https://inbox.example.com
+```
+
+Use your exact origin with no trailing slash. Investigate every unexpected result, including `503` responses, before routing mail. Check that R2 public access is disabled and verify the [Cron Trigger](DEPLOYMENT.md#mail-cleanup). See [all deployment checks](DEPLOYMENT.md#verify-the-deployment).
 
 ### Failure and resume
 
@@ -122,99 +145,14 @@ Completed instances cannot be reinstalled through this flow. Use the receiving/s
 
 Provisioning uses several API calls, so a failed step can leave partial state. Avoid concurrent deployment or routing edits during setup.
 
-## Private user accounts
-
-The initial Access policy admits the owner only. Each additional person needs
-both a private account in Flaremail and an exact login allowed by Access.
-Use a separate, verified email outside the hosted domains for each login so
-one-time codes cannot land in a mailbox that depends on them. Use individual
-identities with MFA. Never share the owner login or the safety-copy address.
-
-### Prepare the deployment
-
-1. For a new installation, enter the owner's addresses in the first mailbox
-   field. Put fresh, unused member addresses in **Private addresses for other
-   users**. Leave this field empty for a personal installation.
-2. For an upgrade, keep Access owner-only. Verify the active instance, back
-   up D1, R2, private config and route settings together, and rehearse the
-   upgrade against disposable storage. Keep `OWNER_EMAIL`, the Access issuer,
-   audience and `MAILBOX_ADDRESSES` unchanged. In the external `wrangler.jsonc`
-   set `vars.MEMBER_ADDRESSES` to a comma-separated list such as
-   `"alice@example.com,bob@example.com"`. For installer-managed instances
-   also record the same ordered array in `installation.json` under
-   `settings.memberAddresses`. Never commit either file. If sending is already
-   enabled, verify the domains and update the binding's exact sender list.
-3. On an existing installation, finish active edits, drain queued sends and
-   use a maintenance window. Run `npm run check`, `npm run db:remote`, then
-   `npm run deploy` from the same reviewed revision. The old Worker is
-   incompatible with the changed draft and calendar keys. Route all traffic
-   to the new version before provisioning anyone. Avoid gradual rollouts.
-4. Sign in as the original owner. Check previous mail, search, counts, drafts,
-   rules, calendar, Drive downloads and Office saves. Verify an unlisted
-   identity is denied. The first successful login binds the verified Access
-   issuer and subject. A replacement identity with the same email is denied.
-
-### Add a person
-
-1. In the sidebar, open **Manage users**. Enter the person's independent
-   Cloudflare Access login, select their new private addresses (up to 30 per
-   account), review and confirm. Addresses stay reserved permanently. This
-   step does not send an invitation or change Cloudflare settings.
-2. In Zero Trust, edit the hostname-wide Access application's Allow policy.
-   Include the exact login email alongside the owner and approved members.
-   Keep existing authentication requirements, avoid broad domain or Everyone
-   policies, and keep the issuer and application audience unchanged.
-3. Have the person sign in at the same inbox URL in a separate browser
-   profile. Verify only their addresses appear in Compose. Use the receiving
-   steps below to connect each exact address to the Worker. Check any existing
-   forwarding and catch-all rules before directing mail to a new address.
-   An unassigned or suspended address is rejected by the Worker.
-4. Test with synthetic mail and files in two separate profiles. Verify each
-   inbox, search, counts, attachments, drafts, calendar and Drive separately.
-   Check that `FORWARD_TO` receives only the owner's test mail. Confirm
-   permitted senders and provider limits before enabling outbound mail.
-
-**Suspend** blocks new requests, inbound delivery and unclaimed outbound
-sends. It keeps addresses, mail and files with the same person. Remove their
-Access permission and revoke active sessions in Zero Trust as well. **Reactivate**
-restores the same identity. Never recycle a login or reassign its addresses.
-Operations already accepted by a provider cannot be recalled.
-
-### Mail cleanup
-
-Migration `0007_mail_retention.sql` starts a new clock for messages already
-in Trash (90 days) and Spam (30 days). Old receipt dates never cause immediate
-deletion. Move any mail you need to keep into Archive before it expires.
-
-New installs use a Cloudflare Cron Trigger every five minutes. `npm run deploy`
-and installer deployments supply this default when older private configs
-omit schedules. For manual Wrangler deployment include
-`"triggers": { "crons": ["*/5 * * * *"] }` at the top level. Explicit
-schedules take precedence; an empty cron list disables cleanup. Verify the
-trigger under the Worker's settings and monitor scheduled failures and the
-`mail_cleanup` backlog. Each invocation processes up to 15 expired messages
-and 15 pending R2 prefixes. A backlog or provider error can delay removal.
-Cleanup skips outgoing mail still being prepared, queued or sent. Investigate
-stalled jobs before retrying or retiring them to avoid duplicate delivery.
-For mail that never finished parsing, the Worker removes the D1 row at expiry
-and waits 20 minutes before cleaning R2 so it can collect any last attachment writes.
-Disable triggers when rehearsing a restore.
-
-**Recovery:** After member data exists, never deploy a pre-0006 Worker over
-that database, even with an owner-only Access policy. That code can read
-unscoped data. Limit Access, pause affected routes and consumers, preserve
-new mail and recover with a compatible Worker and matching D1/R2 state.
-Infrastructure administrators can read the underlying storage. Use separate
-Cloudflare accounts if people require separate infrastructure administrators.
-
 ## 5. Connect receiving addresses
 
-1. Sign in to the deployed hostname as the owner.
-2. In another session, verify that another identity cannot open the inbox, API, original mail or attachments.
-3. Select one test alias you own. It must already be in the installed mailbox allowlist.
-4. Inspect the exact changes, then type `CONNECT your-instance-name`.
-5. Send external text, HTML, Unicode, reply and attachment tests. Verify inbox storage and any forwarding copy.
-6. Only then repeat for the other approved aliases.
+1. Complete the [login and privacy checks](#verify-the-new-instance). Enable Email Routing in the dashboard after planning for all addresses on the domain. Verify Cloudflare's MX, SPF and DKIM records. Keep one SPF record per hostname.
+2. In **Connect receiving addresses**, enter the installed instance name and confirm the login checks. If you restarted the wizard, authenticate again first.
+3. Select one configured owner test alias. For a member address, first [add and verify that person](#add-a-person).
+4. Choose **Preview selected receiving routes**. Inspect each action, type `CONNECT your-instance-name` with the actual name, then choose **Connect only these aliases**.
+5. Send text, HTML, Unicode and attachment tests from an independent inbox. Check search, downloads and any owner forwarding copy. Check Spam for authentication failures.
+6. Only then repeat for other approved aliases. Stop the installer when finished.
 
 The wizard can create exact-address rules. For owner aliases only, it can replace a simple, enabled API-managed forward to the configured safety-copy destination. It refuses rules for other workers, drop actions, compound rules, duplicates and unrelated destinations.
 
@@ -228,44 +166,96 @@ Forwarding is a safety copy, not a guarantee against provider outages, failures 
 
 ## 6. Enable sending
 
-Cloudflare Email Sending is beta, transactional-only and subject to plan/quota/availability restrictions. Confirm intended use with Cloudflare first. Arbitrary-recipient sending requires a supported paid plan.
+[Cloudflare Email Sending](https://developers.cloudflare.com/email-service/reference/faq/) is in beta and supports transactional mail only. Marketing is prohibited. Confirm your intended use before enabling it. [Workers Free](https://developers.cloudflare.com/email-service/platform/pricing/) can send only to verified destinations in your account. Other recipients require Workers Paid and available quota.
 
 In Cloudflare Email Service:
 
-1. Onboard each exact sending domain.
-2. Inspect SPF, DKIM, bounce-domain MX and DMARC changes.
-3. Check the impact on existing senders before changing DMARC or other shared records.
+1. Inventory existing senders and DMARC policy. [Domain onboarding](https://developers.cloudflare.com/email-service/configuration/domains/) adds `p=reject` when DMARC is absent, which can affect other senders.
+2. Onboard each exact sending domain, including domains configured for members.
+3. Verify MX and SPF at `cf-bounce`, DKIM at `cf-bounce._domainkey` and DMARC at `_dmarc` for each domain.
 4. Disable **Email preview** on every sending domain. The installer checks this before enabling sending.
 5. Check quotas and provider status.
 
-In the wizard, acknowledge these requirements and type `ENABLE SENDING your-instance-name`. It checks enabled sender domains with previews off, backs up the private config, adds the sender allowlist and deploys. Domain onboarding and DNS changes remain dashboard steps.
+In the wizard, acknowledge these requirements and type `ENABLE SENDING your-instance-name`. It checks the domains and privacy settings, backs up the private config, adds the [sender allowlist](https://developers.cloudflare.com/email-service/configuration/send-bindings/) and deploys. The binding includes **all configured owner and member addresses**, even if you connected only one receiving alias. The app limits each login to its own assignments.
 
-Send one small message to your independent inbox first. Check acceptance, delivery, spam placement, authentication headers, replies and bounces. An uncertain send is marked `send_unknown` and must not be blindly resent.
+Send one small permitted message to your independent inbox first. Check acceptance, delivery, spam placement, SPF, DKIM, DMARC, replies and bounces. An uncertain send is marked `send_unknown`; confirm its outcome before sending again.
 
 To disable sending, set `vars.SENDING_ENABLED` to `"false"` in the external config and redeploy. Do not remove stored mail.
 
+## Private user accounts
+
+Each person needs an active Flaremail account and their exact login allowed by Cloudflare Access. Keep the initial policy owner-only until the [deployment checks](DEPLOYMENT.md#verify-the-deployment) pass. Use individual identities with MFA and independent email addresses outside the hosted domains. A member login must differ from the owner login and `FORWARD_TO`.
+
+### Prepare the deployment
+
+For a fresh install, enter the owner's addresses in the first mailbox field and unused addresses in **Private addresses for other users**. If you already reserved the desired addresses and deployed this version, proceed to **Add a person**.
+
+For an existing installation, [back up the instance](DEPLOYMENT.md#back-up-d1-and-r2) before editing private settings. Preserve `OWNER_EMAIL`, `MAILBOX_ADDRESSES`, the issuer, audience and existing assignments. Add only new addresses to the member pool:
+
+| Private file | Setting | Example value |
+| --- | --- | --- |
+| `wrangler.jsonc` | `vars.MEMBER_ADDRESSES` | `"design@example.com,jordan@example.com,maya@example.com"` |
+| `installation.json` (wizard only) | `settings.memberAddresses` | `["design@example.com","jordan@example.com","maya@example.com"]` |
+
+Use the same order and spelling in both files. With sending enabled, verify the domains and update `send_email[0].allowed_sender_addresses` to include the full owner and member lists. [Apply pending migrations and redeploy](DEPLOYMENT.md#upgrade-the-worker-and-database) before adding people. Never roll back a database with member data to a single-user Worker.
+
+### Add a person
+
+1. In the owner's sidebar, open **Manage users**. Enter the verified independent login, select 1–30 available addresses and choose **Add user**. Review the permanent assignment carefully. This step sends no invitation and makes no Cloudflare policy changes.
+2. In Zero Trust, add the exact login to the existing hostname-wide Allow policy alongside the owner and approved members. Keep the issuer, audience, MFA requirements and path coverage unchanged.
+3. Have the person sign in at the same HTTPS origin in a separate browser profile. Verify only their addresses appear in Compose. [Connect the new receiving aliases](#5-connect-receiving-addresses) individually. The Worker rejects mail to unassigned or suspended addresses.
+4. Test separate inboxes, counts, search, drafts, attachments, events and Drive files with distinct sample data. Verify that `FORWARD_TO` receives only the owner's test mail.
+
+[![Assigning maya@example.com to the independent login maya@example.net](screenshots/mail-11-users.png)](screenshots/mail-11-users.png)
+
+**Suspend** blocks new requests, receipt and unclaimed outbound sends. Remove the login from Access and revoke its active sessions too. **Reactivate** restores the same identity and assignments. Mail retention still applies during suspension. Never recycle a login or reassign its addresses. Provider-accepted operations cannot be recalled.
+
+Cloudflare administrators with access to storage can read the underlying data. Use separate Cloudflare accounts if users require different infrastructure administrators.
+
+### Mail cleanup
+
+The default five-minute Cron Trigger removes expired mail after 30 days in Spam or 90 days in Trash. Check [scheduling, delays and recovery](DEPLOYMENT.md#mail-cleanup) after deployment. Saved Drive copies and backups have independent lifetimes.
+
 ## Manual installation and maintenance
 
-Copy `wrangler.example.jsonc` into a private directory outside the checkout. Replace example values and use absolute paths for `main`, assets, schema and migrations. Create dedicated D1/R2/Queues resources, keep R2 public URLs/domains off, and configure owner-only Access as above.
+For a new installation without the wizard, configure [Access](#3-configure-access-before-deploying) first. Create a dedicated D1 database, a private R2 bucket with public URLs and custom domains disabled, and two queues (main and dead-letter). Copy [wrangler.example.jsonc](../wrangler.example.jsonc) outside the checkout. Replace the example values in that private copy:
+
+| Field | Value |
+| --- | --- |
+| `name`, `account_id` | A fresh Worker name and the account that owns the zones and resources |
+| `main`, `assets.directory`, `$schema`, `d1_databases[0].migrations_dir` | Absolute paths to `worker/index.ts`, `dist`, `node_modules/wrangler/config-schema.json` and `migrations` in this checkout |
+| `d1_databases[0]`, `r2_buckets[0]` | Actual D1 name and ID and bucket name. Preserve the bindings `MAIL_DB` and `MAIL_BUCKET`. |
+| `queues` | Point producer `MAIL_QUEUE` and consumer at the same main queue. Put the other queue in `dead_letter_queue`. |
+| `vars.APP_ORIGIN`, `vars.OWNER_EMAIL` | HTTPS origin without a trailing slash and the independent owner login |
+| `vars.ACCESS_TEAM_DOMAIN`, `vars.ACCESS_AUD` | Exact `https://your-team.cloudflareaccess.com` URL and the hostname application's audience tag |
+| `vars.MAILBOX_ADDRESSES`, `vars.MEMBER_ADDRESSES` | Separate comma-delimited lists. Use an empty string for an unused member pool. |
+| `vars.FORWARD_TO` | Empty string or the verified external owner destination |
+| `vars.SENDING_ENABLED`, `vars.DAILY_SEND_LIMIT` | Start with `"false"`. The default daily limit is 100 per account, subject to provider quota. |
+
+Keep `workers_dev` and `preview_urls` disabled, `assets.run_worker_first` enabled, the Cron Trigger configured and `routes: []`. Use the correct absolute config path in every Wrangler command.
 
 ```sh
+npm ci
 npx wrangler login
-npm run build
+npm run check
+npx wrangler deploy --dry-run --config /path/to/private/wrangler.jsonc
 npx wrangler d1 migrations apply MAIL_DB --remote --config /path/to/private/wrangler.jsonc
 npx wrangler deploy --config /path/to/private/wrangler.jsonc
 ```
 
-Keep `routes: []` and attach the unused custom hostname in the dashboard without replacing existing records. Start receiving/sending only after the checks above. For outbound sending, add:
+Attach the unused custom hostname in the Workers dashboard without replacing existing records. [Verify the instance](#verify-the-new-instance). In Email Routing, create one exact-address rule with the Worker as its destination and test delivery. The setup wizard's route and sending buttons require an installer journal.
+
+For optional outbound mail, complete [sender onboarding](#6-enable-sending). Set `vars.SENDING_ENABLED` to `"true"`, add a top-level binding like this one to the private config and redeploy:
 
 ```json
-"send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["me@example.com"] }]
+{
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["me@example.com"] }]
+}
 ```
 
 Keep this allowlist synchronized with the union of `MAILBOX_ADDRESSES` and `MEMBER_ADDRESSES`. Each person can send only from their own assigned subset.
 
-Installer deployments support `npm run deploy`, `npm run db:remote`, and `npm run configure:access -- --team https://your-team.cloudflareaccess.com --aud YOUR_APPLICATION_AUD`. These read the external active configuration. Set `EMAILFLARE_INSTANCE` to select another installed instance.
-
-If you move the source checkout, update the private configuration's absolute source, build, schema and migration paths before deploying. Back up private state separately; never commit it.
+For future updates use the [manual upgrade commands](DEPLOYMENT.md#manual-wrangler-upgrades). Installer-managed instances use the [active private configuration](DEPLOYMENT.md#select-the-installation) and `npm run db:remote` followed by `npm run deploy`. The `configure:access` script edits the local active configuration only; changing the issuer can lock out pinned identities.
 
 ### Run the checks
 

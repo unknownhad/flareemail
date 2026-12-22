@@ -6,9 +6,9 @@ Flaremail isolates individual accounts in the Worker. Cloudflare and administrat
 
 Cloudflare Access should protect the entire inbox hostname. The Worker verifies the JWT's RS256 signature against the Access JWKS, issuer, audience, expiry and required claims. An independent exact login must have an active account. The first successful login pins its issuer and subject. An email header alone does not grant access. Missing Access configuration leaves the mailbox locked.
 
-The owner can provision and suspend members. Each address stays with one user. API access to mail, search results, drafts, rules, calendars and Drive is scoped to the verified account. Only owner mail can use the migration forward. Follow the [upgrade and recovery procedure](docs/INSTALLER.md#private-user-accounts); older Workers cannot enforce these boundaries. Keep backups private across all accounts.
+The owner can [provision and suspend members](docs/INSTALLER.md#private-user-accounts). Each address stays with one user. API access to mail, search results, drafts, rules, calendars and Drive is scoped to the verified account. Only owner mail can use the forwarding destination. Follow the [upgrade and recovery procedure](docs/DEPLOYMENT.md); older Workers cannot enforce these boundaries. Keep backups private across all accounts.
 
-UI assets, API requests, original messages and attachment downloads all pass through the Worker. Alternate hostnames are rejected; `workers.dev` and preview URLs are disabled. `/healthz` is anonymous and returns no mail data.
+UI assets, API requests, original messages and attachment downloads all pass through the Worker. Alternate hostnames are rejected; `workers.dev` and preview URLs are disabled. The Worker permits `GET /healthz` without a user identity and returns no mail data. Keep this path behind the same hostname-wide Access application.
 
 Writes require the configured Origin. Cross-site browser mutations are rejected and no wildcard CORS access is granted. Opening a message uses an explicit POST to persist read state; GET previews and downloads are read-only. Bulk mutations are limited to 50 explicit IDs. Scheduled deletion removes mail after 90 days in Trash or 30 days in Spam. Independent backups and forwarded copies are unaffected. Sessions remain subject to Access expiration and revocation settings.
 
@@ -79,15 +79,11 @@ Private configuration and routing snapshots contain account/address metadata. Ke
 
 Setup does not change billing, shared identity providers, existing MX records or sender DNS. Receiving-route changes need a preview, confirmation and tested owner login. Provisioning is not atomic: a crash or concurrent administrator change can leave partial state. Keep the private journal and routing snapshots until recovery is complete.
 
-## Remaining work
+## Operational security
 
-- Review Access policies, DNS and bucket privacy after every installation.
-- Complete live login, delivery, forwarding and restore tests; installer tests mock the Cloudflare control plane.
-- Add attachment scanning, improved spam classification, automated backups and delivery/bounce monitoring.
-- Test recovery from queue, indexing and forwarding failures. Inbound delivery is not an exactly-once or loss-proof process.
-- Maintain dependencies and HTML-handling tests, and arrange an independent security review.
+After a deployment, [verify Access, R2 privacy and identity separation](docs/DEPLOYMENT.md#verify-the-deployment). Installer tests use a simulated Cloudflare account. Test real login, delivery and forwarding on your own installation. Monitor parse errors, queue retries, bounces and failed sends. Keep [private backups of both stores](docs/DEPLOYMENT.md#back-up-d1-and-r2) and test restoration in isolation.
 
-The [TODO list](TODO.md) tracks this work. The source/index privacy scan is a useful check, not a complete secret detector; review staged diffs, history and commit metadata before publishing.
+The source and history scans can miss private data. Review staged diffs, image contents, history and commit metadata before publishing.
 
 ## Reporting
 

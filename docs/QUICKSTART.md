@@ -1,96 +1,89 @@
-# Quick setup
+# Install Flaremail on Cloudflare
 
-You need Node.js 24+, a Cloudflare DNS-managed domain, Workers/D1/R2/Queues, and a Zero Trust organization with a login provider or One-time PIN. Use a recovery/login address outside the domain you are hosting. Cloudflare usage can incur charges.
+This guide takes a **new installation** from a local wizard to its first incoming message. [Already deployed? Follow the upgrade guide.](DEPLOYMENT.md) For manual Wrangler installation, see the [installation reference](INSTALLER.md#manual-installation-and-maintenance).
 
-The screenshots use example data in a local fixture. They show Flaremail's installer, not a live Cloudflare account. No token shown in these examples is usable.
+The examples use `inbox.example.com` for the app, `owner@example.net` for login and `test@example.com` for the first receiving address. Replace these with values you control. The screenshots use a simulated account.
+
+## Before you start
+
+- Use Node.js 24 or newer and npm on a trusted computer. You can stop the local installer after setup.
+- Choose an unused subdomain on Cloudflare DNS. Your account needs Workers, D1, a private R2 bucket, Queues and a Zero Trust organization with a login provider or One-time PIN.
+- Use an independent owner login protected by MFA, outside every mail domain you host. Keep a working way to receive sign-in codes while changing mail providers.
+- Review [Workers limits](https://developers.cloudflare.com/workers/platform/limits/), [Email Service limits](https://developers.cloudflare.com/email-service/platform/limits/) and [pricing](https://developers.cloudflare.com/email-service/platform/pricing/). The supplied Worker configuration requests 30 seconds of CPU time. Free-plan CPU limits are much lower. Verify your plan supports the deployment and expected mail volume.
+
+> **Changing MX records affects every address on the domain.** Record existing MX, SPF, DKIM, DMARC, forwarding and catch-all settings first. If the domain already receives important mail elsewhere, plan how every address will continue receiving mail before changing MX. Flaremail does not import mail history.
 
 ## 1. Start setup and connect Cloudflare
 
-Open a terminal in the project directory:
+From a terminal, clone the repository or use **Code → Download ZIP** on the branch you want to install. Use the instructions from that same revision. If the source is already on your machine, start at `npm ci` in the project directory.
 
 ```sh
+git clone https://github.com/unknownhad/flareemail.git
+cd flareemail
 npm ci
 npm run setup
 ```
 
-Open the full localhost launch URL printed in the terminal, including its temporary `#key=…` fragment. Choose **Sign in with Cloudflare OAuth**, or expand **Or use a scoped API token**. Token permissions are listed in [the full installation guide](INSTALLER.md#api-token).
+The standard editors ship with the app. If you need [desktop LibreOffice](USAGE.md#enabling-the-office-engine), run `npm run office:prepare -- --download` after `npm ci` and before starting setup.
 
-Keep this port local. If you reload the page, reopen the original launch URL.
+Open the **entire** `http://127.0.0.1:…/#key=…` address printed in the terminal. Keep the terminal open and the launch key private. Reopen the original URL after a reload. Never expose the setup port to the network.
 
-![Cloudflare OAuth and API-token options in the local installer](screenshots/setup-01-connect.png)
+Choose **Sign in with Cloudflare OAuth** and approve the request, or expand **Or use a scoped API token** and paste a [limited token](INSTALLER.md#api-token). Click **Load Cloudflare accounts**, then choose the account that owns your zones.
+
+[![Local setup with OAuth, saved login and a blank API token field](screenshots/setup-01-connect.png)](screenshots/setup-01-connect.png)
 
 ## 2. Configure the mailbox and Access
 
-Load your Cloudflare account and enter:
+| Installer field | Example | What it controls |
+| --- | --- | --- |
+| Fresh instance name | `emailflare-demo` | Names the Worker and dedicated storage and queues. Use a new name. |
+| Unused inbox hostname | `inbox.example.com` | The HTTPS address everyone visits. |
+| Independent owner login email | `owner@example.net` | The first person allowed to sign in. |
+| Exact mailbox addresses you own | `me@example.com`, `test@example.com` | Addresses reserved for the owner. Enter one per line or separate with commas. |
+| Private addresses for other users | `maya@example.com` | Optional pool of unused addresses. Leave blank for a personal mailbox. |
+| Optional verified safety-copy email | `owner@example.net` | A separate destination already verified in Email Routing. Only owner mail can be forwarded here. |
 
-- A new instance name, such as `emailflare-personal`, and an unused hostname such as `inbox.example.com`.
-- An independent owner login, such as `owner@example.net`.
-- The exact addresses you own, such as `me@example.com` and `support@example.com`. Add addresses from other owned Cloudflare zones here too.
-- An optional, already verified forwarding destination if you want a safety copy.
+For OAuth, open **Zero Trust → Access controls → Applications**. Create a **Self-hosted** application for the entire inbox hostname with one **Allow** policy. Include only the exact owner login under **Emails**. Keep every path protected. Do not select Everyone, a whole domain or Bypass.
 
-In **Zero Trust → Access → Applications**, create a Self-hosted app for the entire inbox hostname. Give it one Allow policy containing only your exact owner email, with no Everyone, domain-wide include or Bypass rule. Copy its team URL and AUD tag into the installer.
+Copy the Access **team URL** and application **AUD tag** into the wizard. A [token with Access permissions](INSTALLER.md#3-configure-access-before-deploying) can create the owner-only application for you. Set up the Zero Trust organization and login provider first.
 
-Use a **24-hour** application session and a policy session that inherits it (or
-is also 24 hours) on trusted personal devices. Existing 8-hour apps need a
-[separate dashboard update](INSTALLER.md#change-an-existing-8-hour-session-to-24-hours);
-updating the code does not lengthen an already-issued token.
-
-OAuth users must configure Access in the dashboard. API-token users with Access permissions can select the create-app option instead. See [Access setup](INSTALLER.md#3-configure-access-before-deploying) for details.
-
-![Example instance, addresses and owner-only Access settings](screenshots/setup-02-settings.png)
+[![Mailbox settings with separate owner and member address fields and a hostname-wide Access policy](screenshots/setup-02-settings.png)](screenshots/setup-02-settings.png)
 
 ## 3. Review and deploy
 
-Click **Preview installation**. Check the hostname, resource names and costs. Enter `INSTALL your-instance-name`, acknowledge the Access settings, then choose **Provision & deploy**.
+Select **Preview installation**. Verify the account, hostname, resources and address lists. When the preview matches your choices, acknowledge costs and the Access configuration, enter the exact phrase shown (here, `INSTALL emailflare-demo`) and choose **Provision & deploy**.
 
-Setup creates a dedicated Worker, database, private bucket and queues. It does not replace existing MX records or connect receiving aliases yet. Keep the instance name and private configuration directory printed in the result.
+[![Resource preview including member addresses, mail expiry and the install confirmation phrase](screenshots/setup-03-review.png)](screenshots/setup-03-review.png)
 
-If a step fails, keep the saved journal and use **Resume a saved installation** with the same settings. Do not delete existing resources just to clear a conflict.
+The wizard creates D1, private R2 and both queues, applies migrations, builds the app, deploys the Worker and attaches the hostname. **Mail routing and sending remain unchanged.** Save the instance name and [private state directory](DEPLOYMENT.md#select-the-installation) from the terminal or result.
 
-![Resource preview and explicit installation confirmation](screenshots/setup-03-review.png)
+If setup stops, keep the journal. Reconnect and choose **Resume a saved installation** with the original settings. [Resolve any conflicts](INSTALLER.md#failure-and-resume) before retrying.
 
-## 4. Test login, connect an address and enable sending
+## 4. Verify access and receive one message
 
-1. Open the deployed inbox. Check that the owner can sign in and another identity cannot.
-2. Ensure Email Routing is enabled on the zone after reviewing existing MX records. In the installer, select one configured test alias, preview the receiving-rule changes, and type `CONNECT your-instance-name`.
-3. Send test mail from an independent inbox. Check that the message is stored, attachments download, and the forwarding copy arrives if configured. Only then connect the remaining aliases.
-4. **Optional sending:** confirm Cloudflare permits your use, onboard each sending domain, review SPF/DKIM/bounce MX/DMARC, and disable Email preview. In the installer, acknowledge these checks and type `ENABLE SENDING your-instance-name`. Test a small message to your independent inbox.
+1. Open the new HTTPS hostname. Sign in with the owner login. Check the owner addresses and **Manage users**. In a separate browser profile, verify an unlisted login cannot open the workspace.
+2. From the same checkout, run the anonymous check below with your actual hostname, without a trailing slash. A blocked anonymous request alone cannot confirm that an authorized login works.
 
-Cloudflare Email Sending is beta and documented as transactional-only; marketing is prohibited. Sending to arbitrary recipients requires a supported paid plan and quota. Leave sending disabled if you only need to receive mail.
+   ```sh
+   npm run verify:private -- https://inbox.example.com
+   ```
 
-![Login checks, selected receiving aliases and the separate sending step](screenshots/setup-04-verify.png)
+3. Check that the bucket has no public URL or custom domain. Confirm the Worker has the [five-minute cleanup schedule](DEPLOYMENT.md#mail-cleanup).
+4. After reviewing the domain's mail setup, enable Email Routing and verify its DNS records. Keep one SPF record per hostname. In **Connect receiving addresses**, enter the installed instance and check the login verification box.
+5. Enter only `test@example.com` or your equivalent. Choose **Preview selected receiving routes**. Check the precise action, type the displayed confirmation (`CONNECT emailflare-demo` in this example) and choose **Connect only these aliases**.
+6. Send a message with a small attachment from another provider. Confirm the subject appears in search, the body opens, the attachment downloads, and any owner forwarding copy arrives. Check Spam if the message is missing. [Receiving rollback](INSTALLER.md#receiving-rollback) describes how to restore the selected routes.
 
-Stop the installer when finished. The mailbox continues running on Cloudflare.
+[![Test alias, receiving preview and separate controls for enabling outbound mail](screenshots/setup-04-verify.png)](screenshots/setup-04-verify.png)
 
-### Choose the setup for your use
+## 5. Add addresses and choose whether to send
 
-| Use case | Settings |
-| --- | --- |
-| One domain, several aliases | List each exact address; connect one test alias before the others. |
-| Several domains | List addresses from each owned Cloudflare zone; enable receiving and onboard sending separately for each domain. |
-| Keep existing forwarding | Set a verified safety-copy destination first. Preview only the aliases you intend to migrate; leave family/catch-all rules alone. |
-| Receive-only mailbox | Finish login and receiving setup; leave sending disabled. |
+- **Owner aliases:** repeat the preview and delivery test for each address. For multiple domains, review the DNS and routing of each zone separately.
+- **Other people:** [assign each member's private addresses](INSTALLER.md#private-user-accounts), allow their independent login in Access and test their session before connecting their addresses. An unassigned or suspended address rejects incoming mail.
+- **Receive only:** leave sending disabled.
+- **Optional sending:** Cloudflare supports [transactional messages only](https://developers.cloudflare.com/email-service/reference/faq/). Check the use case, plan and quota. [Onboard every sending domain](INSTALLER.md#6-enable-sending) and turn off Email preview. Enabling sending adds **all configured addresses** to the Worker sender binding. Each account can use only its own assignments.
 
-Private configuration and backups live outside the checkout. Never upload that directory or screenshots of your real token/account settings. For troubleshooting and rollback, use [INSTALLER.md](INSTALLER.md).
+Choose **Stop installer and clear in-memory tokens**. Your workspace stays on Cloudflare.
 
-## 5. Use the mailbox safely
+## After setup
 
-To add people, follow [private user setup](INSTALLER.md#private-user-accounts)
-before expanding Access. Opening a message marks it read. Use the address filter, folders and personal
-sender/subject spam rules to organize mail; source-IP rules require trusted
-runtime metadata and never trust a `Received` header.
-
-Check Spam regularly. Flaremail can move mail there after a hard SPF or DKIM
-failure. Mail expires after **30 days in Spam** or **90 days in Trash**.
-Move messages you want to keep to Archive before the deadline.
-
-Email HTML is sandboxed. Bounded attached images can appear automatically;
-external images require a per-message **Load external images** decision and
-can reveal IP/open information. Review downloads and unsubscribe links
-manually. Do not use this project for shared inboxes,
-bulk or marketing mail, end-to-end encrypted communication, malware
-scanning, guaranteed delivery or regulated retention without a separately
-tested backup and recovery plan.
-
-See the full [usage and safety guide](USAGE.md) before connecting important
-addresses.
+Review [mail safety and retention](USAGE.md#everyday-use). Messages expire after **30 days in Spam** or **90 days in Trash**. Move important mail to Archive before the deadline. [Back up D1 and R2 together](DEPLOYMENT.md#back-up-d1-and-r2) and test recovery before relying on the service.

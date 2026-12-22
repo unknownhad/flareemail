@@ -3,6 +3,8 @@
 Flaremail is a beta with separate private accounts. The installation owner
 can [add or suspend users](INSTALLER.md#private-user-accounts).
 
+[Screenshots](screenshots/README.md) · [Mail](#everyday-use) · [Search](#search) · [Calendar](#flare-calendar) · [Calls](#flare-calls) · [Drive](#flare-drive) · [Office](#flare-office) · [Privacy](#privacy-and-message-safety)
+
 ## Everyday use
 
 - Sign in through Cloudflare Access with your assigned login. Use separate
@@ -37,7 +39,8 @@ can [add or suspend users](INSTALLER.md#private-user-accounts).
   when a message enters the folder. Moving it out cancels that timer and
   moving it back starts a new one. Marking mail read or starred does not
   pause deletion. Open a message to see its deadline in your local time.
-  Archive mail you want to keep.
+  Archive mail you want to keep. See the [Spam notice](screenshots/mail-12-spam.png)
+  and [Trash notice](screenshots/mail-13-trash.png).
 - Right-click a message, press **Shift+F10** on its Open button, or use its
   **More actions** button for read/unread, archive, Spam and Trash actions.
   If the message is already checked, the menu acts on the checked selection;
@@ -78,6 +81,20 @@ can [add or suspend users](INSTALLER.md#private-user-accounts).
 - Keep sending disabled unless Cloudflare has approved the intended
   transactional use. Test sending to an independent mailbox before enabling
   more aliases.
+
+## Search
+
+Press **Ctrl/Cmd+K** and enter the beginnings of words from the sender's
+name, sender address, subject or message text. For example, `stud post`
+matches a message containing both “studio” and “posters”. Results cover
+folders other than Spam and Trash, within the selected domain and address.
+Combine **Unread** and **Attachments** to narrow them further.
+
+Search uses D1 FTS5 and requires every term to match. It takes the first
+200 characters of a query and up to 12 terms. Inbound indexing covers the
+first 262,144 UTF-16 code units of plain text. Recipients, attachments and
+drafts are excluded. Quoted phrases and operators such as `from:` or
+`after:` have no special meaning.
 
 ## Flare Calendar
 
@@ -207,7 +224,7 @@ Subsequent builds in this checkout include the runtime. Repeat preparation
 in fresh checkouts. `npm run office:prepare -- --remove` excludes it from
 future builds and leaves saved files in Drive. Deploy the new build to
 apply the change. On an existing instance, apply pending D1 migrations
-before deploying (see the [upgrade steps](../README.md#development-and-deployment)).
+before deploying (see the [upgrade steps](DEPLOYMENT.md#upgrade-the-worker-and-database)).
 
 The desktop engine runs locally in a cross-origin isolated tab. Expect
 about 81 MiB of downloads per full editor launch and at least 1 GiB of
@@ -225,6 +242,8 @@ Neither the engine nor documents need a third-party CDN at runtime.
 - HTML stays in a sandbox without scripts or same-origin access. Scripts,
   forms, active links, remote CSS and other active content remain blocked.
   The original `.eml` is unchanged and available for download.
+- Inbound text and HTML previews are each capped at 2,097,152 UTF-16 code
+  units. If parsing fails, use **Export .eml** to retrieve the stored original.
 - Supported attached CID images and raster data images appear automatically.
   Previews support PNG/JPEG/GIF/WebP, with a 2 MiB and 16-megapixel limit per
   image, an 8 MiB CID budget, and at most 24 images per message preview.
@@ -248,21 +267,17 @@ Neither the engine nor documents need a third-party CDN at runtime.
 
 ## Limits
 
-- Shared inboxes, delegated access, public registration, file sharing and
-  collaborative editing are unavailable. Use trusted administrators.
-- Bulk, marketing, newsletter, automated campaign or unsolicited sending.
-  Cloudflare Email Sending is documented as transactional-only and provider
-  limits still apply.
-- Emergency, regulated, legal-hold or business-critical retention without
-  tested D1 **and** R2 backups, restore procedures and a suitable retention
-  policy.
-- End-to-end encrypted communication, malware scanning, phishing detection or
-  guaranteed delivery. These are not provided by the current application.
-- Automatic unsubscribe, automatic link opening, invitation acceptance or
-  fetching arbitrary meeting/calendar URLs.
-- Capturing aliases or domains you do not own, bypassing Cloudflare Access, or
-  storing API tokens, mailbox contents or personal data in the repository.
+Flaremail supports individual accounts and exact addresses you control. It
+has no public registration, shared inboxes, delegated access, file sharing,
+collaborative editing, IMAP/POP service or offline mailbox. Calendar events
+and meeting links require explicit user actions.
 
-Before relying on the mailbox, enable MFA for the owner and recovery account,
-review Cloudflare's current terms, quotas and pricing, connect one test alias,
-verify login and delivery, and practice restoring a separate instance.
+Cloudflare restricts sending to transactional mail. Exclude campaigns, bulk
+mail, marketing and unsolicited messages. Delivery is never guaranteed.
+Use MFA for the login and recovery accounts, protect API tokens and keep
+real messages and private configuration out of the repository.
+
+For important data, [back up both D1 and R2](DEPLOYMENT.md#back-up-d1-and-r2)
+and practice restoring a separate instance. Automatic expiry applies even
+to suspended accounts. Evaluate legal-hold and regulated retention needs
+separately before routing those messages.
