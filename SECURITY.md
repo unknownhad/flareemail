@@ -1,21 +1,23 @@
 # Security
 
-Flaremail is a single-owner application. Cloudflare and administrators with access to the account, Worker or storage can read the mail. It is not end-to-end encrypted and has not had an independent security audit.
+Flaremail isolates individual accounts in the Worker. Cloudflare and administrators with access to the account, Worker or storage can read the mail. It is not end-to-end encrypted and has not had an independent security audit.
 
 ## Access controls
 
-Cloudflare Access should protect the entire inbox hostname. The Worker also verifies the JWT's RS256 signature, issuer, audience, expiry, required claims and exact owner email against the Access JWKS. An email header alone does not grant access. Missing Access configuration leaves the mailbox locked.
+Cloudflare Access should protect the entire inbox hostname. The Worker verifies the JWT's RS256 signature against the Access JWKS, issuer, audience, expiry and required claims. An independent exact login must have an active account. The first successful login pins its issuer and subject. An email header alone does not grant access. Missing Access configuration leaves the mailbox locked.
 
-UI assets, API requests, original messages and attachment downloads all pass through the Worker. Alternate hostnames are rejected; `workers.dev` and preview URLs are disabled. `/healthz` is anonymous and returns no mail data.
+The owner can [provision and suspend members](docs/INSTALLER.md#private-user-accounts). Each address stays with one user. API access to mail, search results, drafts, rules, calendars and Drive is scoped to the verified account. Only owner mail can use the forwarding destination. Follow the [upgrade and recovery procedure](docs/DEPLOYMENT.md); older Workers cannot enforce these boundaries. Keep backups private across all accounts.
 
-Writes require the configured Origin. Cross-site browser mutations are rejected and no wildcard CORS access is granted. Opening a message uses an explicit POST to persist read state; GET previews and downloads are read-only. Bulk mutations are limited to 50 explicit IDs and never permanently delete content. Sessions remain subject to Access expiration and revocation settings.
+UI assets, API requests, original messages and attachment downloads all pass through the Worker. Alternate hostnames are rejected; `workers.dev` and preview URLs are disabled. The Worker permits `GET /healthz` without a user identity and returns no mail data. Keep this path behind the same hostname-wide Access application.
+
+Writes require the configured Origin. Cross-site browser mutations are rejected and no wildcard CORS access is granted. Opening a message uses an explicit POST to persist read state; GET previews and downloads are read-only. Bulk mutations are limited to 50 explicit IDs. Scheduled deletion removes mail after 90 days in Trash or 30 days in Spam. Independent backups and forwarded copies are unaffected. Sessions remain subject to Access expiration and revocation settings.
 
 New installer-created Access apps and owner policies use a 24-hour session.
 Existing apps need an explicit dashboard change; the Worker still rejects
 expired tokens. Longer sessions increase stolen-cookie exposure, so keep MFA
-and use shorter timeouts on shared devices. The appearance control stores only
-`flaremail.theme` (`light`, `dark` or `system`), never authentication tokens or
-mail content.
+and use shorter timeouts on shared devices. Appearance preferences use
+`flaremail.theme`, `flaremail.accent` and `flaremail.compact` in local storage.
+These keys contain no authentication tokens or mail content.
 
 ## Message content and storage
 
@@ -31,7 +33,8 @@ to that message, inspect bounded raster headers and return data URLs rather
 than publicly accessible attachment URLs. PNG/JPEG/GIF/WebP images are limited
 to 2 MiB, 8,192 pixels per dimension and 16 megapixels each. Client previews
 limit CID data to 8 MiB and process at most 24 images; no image decoder runs in
-the Worker. Unsupported files remain download-only; this is not malware scanning.
+the Worker. Other files can be downloaded or copied to Drive. Flaremail does
+not scan attachments for malware.
 
 External images are blocked by default, then enabled only after an explicit
 warning-backed click for the current message view. Loading is direct from the
@@ -45,6 +48,16 @@ and site cookies can be exposed after consent. Closing/reopening clears consent.
 
 General attachments download as octet-stream with safe filenames; Unicode and
 control-character edge cases are normalized before response headers.
+
+Drive uses the private R2 bucket plus an owner-scoped D1 index. Saving a
+message attachment creates a separate file. Sending that file as an attachment
+gives recipients a copy they can keep even if the Drive file is deleted.
+Office editors run on the private application origin. Only open files you trust.
+An editor worker or a cross-origin isolated tab is not a separate trust boundary.
+
+Exported calendars include notes and meeting links. Cloudflare Meet demo
+rooms are public to anyone with the URL. Access protects the mailbox and
+its calendar; it cannot restrict who enters a demo room.
 
 Inbound MIME is capped at 25 MiB, 256 KiB of aggregate headers, 4,096 parts, 20 levels of nesting, 8 inline `message/rfc822` levels and 4,096 forwarded addresses; at most 100 decoded attachments are indexed. A rejected parse keeps the original `.eml` and marks the message as a parse error rather than rendering partial content.
 
@@ -66,15 +79,11 @@ Private configuration and routing snapshots contain account/address metadata. Ke
 
 Setup does not change billing, shared identity providers, existing MX records or sender DNS. Receiving-route changes need a preview, confirmation and tested owner login. Provisioning is not atomic: a crash or concurrent administrator change can leave partial state. Keep the private journal and routing snapshots until recovery is complete.
 
-## Remaining work
+## Operational security
 
-- Review Access policies, DNS and bucket privacy after every installation.
-- Complete live login, delivery, forwarding and restore tests; installer tests mock the Cloudflare control plane.
-- Add attachment scanning, better spam handling, automated backups, retention and delivery/bounce monitoring.
-- Test recovery from queue, indexing and forwarding failures. Inbound delivery is not an exactly-once or loss-proof process.
-- Maintain dependencies and HTML-handling tests, and arrange an independent security review.
+After a deployment, [verify Access, R2 privacy and identity separation](docs/DEPLOYMENT.md#verify-the-deployment). Installer tests use a simulated Cloudflare account. Test real login, delivery and forwarding on your own installation. Monitor parse errors, queue retries, bounces and failed sends. Keep [private backups of both stores](docs/DEPLOYMENT.md#back-up-d1-and-r2) and test restoration in isolation.
 
-The [TODO list](TODO.md) tracks this work. The source/index privacy scan is a useful check, not a complete secret detector; review staged diffs, history and commit metadata before publishing.
+The source and history scans can miss private data. Review staged diffs, image contents, history and commit metadata before publishing.
 
 ## Reporting
 

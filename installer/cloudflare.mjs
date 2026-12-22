@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { instanceDir, instanceName, projectRoot, readJson, relocateConfig, writePrivateJson } from "./paths.mjs";
+import { instanceDir, instanceName, projectRoot, readJson, relocateConfig, withMailSchedule, writePrivateJson } from "./paths.mjs";
 
 export const ACCESS_SESSION_DURATION = "24h";
 
@@ -42,15 +42,19 @@ const email = (value) => typeof value === "string" && value.length <= 254 &&
   value.split("@").length === 2;
 const isId = (value) => typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
 const clean = (value) => typeof value === "string" ? value.trim().toLowerCase() : "";
+const addressList = (value) => [...new Set((Array.isArray(value) ? value : String(value || "").split(/[\s,;]+/)).map(clean).filter(Boolean))].sort();
+export const configuredAddresses = (settings) => [...settings.addresses, ...(settings.memberAddresses || [])];
 
 export function validateSettings(input) {
   if (!input || typeof input !== "object") throw new Error("Installation settings are required.");
+  const memberAddresses = addressList(input.memberAddresses);
   const settings = {
     name: instanceName(input.name),
     accountId: clean(input.accountId),
     hostname: clean(input.hostname),
     ownerEmail: clean(input.ownerEmail),
-    addresses: [...new Set((Array.isArray(input.addresses) ? input.addresses : String(input.addresses || "").split(/[\s,;]+/)).map(clean).filter(Boolean))].sort(),
+    addresses: addressList(input.addresses),
+    ...(memberAddresses.length && { memberAddresses }),
     forwardTo: clean(input.forwardTo),
     accessMode: input.accessMode === "create" ? "create" : "manual",
     teamDomain: clean(input.teamDomain).replace(/\/$/, ""),
@@ -64,10 +68,14 @@ export function validateSettings(input) {
   if (!settings.addresses.length || settings.addresses.length > 30 || settings.addresses.some((a) => !email(a) || a.includes("*"))) {
     throw new Error("Enter 1–30 exact mailbox addresses you own, without wildcards or display names.");
   }
-  if (settings.addresses.some((a) => a.split("@")[1] === settings.ownerEmail.split("@")[1])) {
+  if (memberAddresses.some((a) => !email(a) || a.includes("*") || settings.addresses.includes(a))) {
+    throw new Error("Use exact member addresses separate from the owner’s mailbox addresses.");
+  }
+  const addresses = configuredAddresses(settings);
+  if (addresses.some((a) => a.split("@")[1] === settings.ownerEmail.split("@")[1])) {
     throw new Error("Use an independent owner/recovery email outside the new mailbox's domains to avoid login lockout.");
   }
-  if (settings.forwardTo && (!email(settings.forwardTo) || settings.addresses.some((a) => a.split("@")[1] === settings.forwardTo.split("@")[1]))) {
+  if (settings.forwardTo && (!email(settings.forwardTo) || addresses.some((a) => a.split("@")[1] === settings.forwardTo.split("@")[1]))) {
     throw new Error("The safety-copy destination must be an independent, already verified address outside the hosted domains.");
   }
   if (settings.accessMode === "manual" &&
@@ -121,7 +129,7 @@ export class Installation {
     const zones = await listAll(this.api, `/zones?account.id=${settings.accountId}`);
     const webZone = zoneFor(zones, settings.hostname);
     if (!webZone || settings.hostname === webZone.name) throw new Error("Use an unused inbox subdomain in the selected account, not the zone apex.");
-    const mailZones = settings.addresses.map((address) => {
+    const mailZones = configuredAddresses(settings).map((address) => {
       const domain = address.split("@")[1];
       const zone = zoneFor(zones, domain);
       if (!zone || zone.name !== domain) throw new Error("The installer supports mailbox addresses at Cloudflare zone apexes. Configure mail subdomains manually.");
@@ -189,9 +197,11 @@ export class Installation {
       resources: ["Dedicated D1 database", "Private R2 bucket", "Main and dead-letter queues", "Worker and custom hostname",
         settings.accessMode === "create" ? "Owner-only Access app" : "Your manually configured Access app"],
       warnings: [
+        ...(settings.memberAddresses ? [`${settings.memberAddresses.length} member addresses reserved. Assign them in Manage users before connecting their routes.`] : []),
         "Cloudflare usage may incur charges. No subscriptions are changed.",
         "No MX, receiving rules, catch-all rules or sender DNS are changed during installation.",
         "Sending stays disabled until a separate, explicit enable step.",
+        "Mail in Trash expires after 90 days. Mail in Spam expires after 30 days.",
         "Partial resources are preserved on failure; no automatic deletion or destructive rollback.",
       ],
     };
@@ -298,6 +308,7 @@ export class Installation {
     template.vars = {
       ...template.vars, APP_ORIGIN: `https://${settings.hostname}`, OWNER_EMAIL: settings.ownerEmail,
       MAILBOX_ADDRESSES: settings.addresses.join(","), FORWARD_TO: settings.forwardTo,
+      MEMBER_ADDRESSES: (settings.memberAddresses || []).join(","),
       ACCESS_TEAM_DOMAIN: resources.teamDomain || settings.teamDomain,
       ACCESS_AUD: resources.audience || settings.audience, SENDING_ENABLED: "false",
     };
@@ -306,7 +317,7 @@ export class Installation {
   }
 
   async deploy(configPath) {
-    return this.command(["deploy", "--config", configPath], {
+    return this.command(withMailSchedule(["deploy", "--config", configPath], await readJson(configPath)), {
       home: this.home, token: await this.getToken(), timeout: 180000,
     });
   }

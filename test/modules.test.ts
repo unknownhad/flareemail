@@ -1,15 +1,69 @@
 import { createMimeMessage } from "mimetext";
+import { zipSync } from "fflate";
 import { describe, expect, it, vi } from "vitest";
 import { summary } from "../worker/api/common";
 import { inspectMessageSafety } from "../worker/content";
 import { hash } from "../worker/crypto";
 import { base64, safeFilename } from "../worker/encoding";
 import { consumeJobs } from "../worker/jobs";
+import { authenticationSpamReason } from "../worker/mail-authentication";
 import { addressList, attachmentBytes, parseInboundMessage } from "../worker/mime";
 import { isIpAddress, matchesSpamRule, normalizeSpamRule } from "../worker/spam";
 import { SERVICE_CATALOG, availableServices, getService } from "../shared/services";
+import { roomLink, newRoom, meetOrigin } from "../src/calls/meet";
 import { MAX_INLINE_IMAGE_BYTES, normalizeContentId, rasterImageInfo } from "../shared/images";
 import { pngBytes } from "./image-fixture";
+import { calendarText } from "../src/calendar/ical";
+import { blankFile, checkPackage, outputType } from "../src/office/formats";
+
+describe("browser Office formats", () => {
+  it("opens matching nonempty templates and rejects missing, mismatched and encrypted packages", () => {
+    for (const ext of ["docx", "xlsx", "pptx"]) {
+      expect(() => checkPackage(blankFile(ext).buffer, ext)).not.toThrow();
+      expect(() => checkPackage(new ArrayBuffer(0), ext)).toThrow("readable");
+    }
+    expect(() => checkPackage(blankFile("xlsx").buffer, "docx")).toThrow("readable");
+    expect(() => checkPackage(Uint8Array.of(0xd0, 0xcf).buffer, "docx")).toThrow("password protected");
+    expect(["odt", "ods", "odp", "doc", "xls", "ppt", "csv", "rtf"].map(outputType))
+      .toEqual(["docx", "xlsx", "pptx", "docx", "xlsx", "pptx", "xlsx", "docx"]);
+  });
+  it("rejects a package with too many parts before starting the editor", () => {
+    const parts = Object.fromEntries(Array.from({ length: 4096 }, (_, i) => [`part${i}`, new Uint8Array(0)]));
+    const bytes = new Uint8Array(zipSync({ ...parts, "word/document.xml": Uint8Array.of(1) }, { level: 0 }));
+    expect(() => checkPackage(bytes.buffer, "docx")).toThrow("expands beyond");
+  });
+  it("bounds both a single part and the whole declared expansion before opening", () => {
+    // Set only the directory sizes; the test never allocates a large document.
+    function packageSizes(sizes: number[]) {
+      const parts = sizes.map((_, i) => [i ? `part${i}` : "word/document.xml", Uint8Array.of(1)]);
+      const bytes = new Uint8Array(zipSync(Object.fromEntries(parts), { level: 0 }));
+      const view = new DataView(bytes.buffer);
+      let entry = view.getUint32(bytes.length - 6, true);
+      for (const size of sizes) {
+        view.setUint32(entry + 24, size, true);
+        entry += 46 + view.getUint16(entry + 28, true);
+      }
+      return bytes.buffer;
+    }
+    const limit = 32 * 1024 * 1024;
+    expect(() => checkPackage(packageSizes([limit, limit, limit]), "docx")).not.toThrow();
+    expect(() => checkPackage(packageSizes([limit + 1]), "docx")).toThrow("expands beyond");
+    expect(() => checkPackage(packageSizes([limit, limit, limit, 1]), "docx")).toThrow("expands beyond");
+  });
+});
+
+describe("iCalendar export", () => {
+  it("keeps exclusive all-day dates and escapes and folds UTF-8 event text", () => {
+    const title = "Team, review; 🗓".repeat(9);
+    const file = calendarText([{ id: "studio", title, version: 3, allDay: true, start: "2026-03-08", end: "2026-03-10",
+      location: "One\\Two", notes: "Ideas\r\nSecond line" }]);
+    expect(file).toContain("DTSTART;VALUE=DATE:20260308\r\nDTEND;VALUE=DATE:20260310\r\n");
+    expect(file).toContain("SEQUENCE:2\r\n");
+    expect(file).toContain("LOCATION:One\\\\Two\r\nDESCRIPTION:Ideas\\nSecond line\r\n");
+    expect(file.replaceAll("\r\n ", "")).toContain(`SUMMARY:${"Team\\, review\\; 🗓".repeat(9)}\r\n`);
+    for (const line of file.split("\r\n")) expect(new TextEncoder().encode(line).length).toBeLessThanOrEqual(75);
+  });
+});
 
 describe("encoding boundaries", () => {
   it("encodes binary data in bounded chunks", () => {
@@ -82,6 +136,38 @@ describe("MIME boundaries", () => {
   });
 });
 
+describe("Cloudflare mail authentication triage", () => {
+  const reason = (headers: string) => authenticationSpamReason(new TextEncoder().encode(
+    `${headers}\r\nFrom: writer@example.org\r\n\r\nAuthentication-Results: mx.cloudflare.net; spf=fail`));
+  const field = (value: string) => `Authentication-Results: mx.cloudflare.net; ${value}`;
+  it("recognizes explicit failures in the first unfolded MX field and ignores subsequent fields", () => {
+    expect(reason(`${field("spf=fail smtp.mailfrom=writer@example.org;")}\r\n\tdkim=pass header.d=example.org\r\n${field("dmarc=pass")}`))
+      .toBe("Cloudflare reported SPF failure");
+    expect(reason("Received: from relay\r\nAuthentication-Results: MX.Cloudflare.Net 1;\r\n DKIM = fail (bad signature); spf=none"))
+      .toBe("Cloudflare reported DKIM failure");
+    expect(reason(field('spf=fail (test (nested; spf=pass)); dkim=fail reason="bad; dmarc=pass"')))
+      .toBe("Cloudflare reported SPF and DKIM failure");
+  });
+  it("does not punish missing authentication, soft failures, aligned mail or valid additional signatures", () => {
+    for (const value of [
+      "spf=softfail; dkim=none", "spf=neutral; dkim=temperror", "spf=permerror; dkim=pass",
+      "spf=pass; dkim=none", "dkim=pass", "none", "dkim=fail; dkim=pass header.d=valid.example.org",
+      "spf=fail smtp.helo=example.org; spf=pass smtp.mailfrom=example.org",
+      "spf=fail; dkim=pass; dmarc=pass (p=REJECT sp=QUARANTINE) header.from=example.org",
+      "dkim=fail; spf=pass; dmarc=pass", 'spf=pass reason="retest; dkim=fail"', "dkim=none (spf=fail)",
+    ]) expect(reason(field(value)), value).toBe("");
+  });
+  it("leaves malformed, non-MX, later, merged and body-only results unclassified", () => {
+    for (const header of [
+      "Subject: no results", `Authentication-Results: not.example.org; spf=pass\r\n${field("dkim=fail")}`,
+      `Authentication-Results: invalid\r\n${field("spf=fail")}`, `${field("spf=pass")}\r\n${field("spf=fail; dkim=fail")}`,
+      "Authentication-Results: mx.cloudflare.net.example.org; dkim=fail", "Received-SPF: fail",
+      field("spf=fail (unfinished"), field('dkim=fail reason="unfinished'), field("spf=fail; invalid"),
+      field("dkim=fail, mx.cloudflare.net; spf=pass"), field("spf=fail " + "x".repeat(17000)),
+    ]) expect(reason(header)).toBe("");
+  });
+});
+
 describe("spam rule boundaries", () => {
   it("normalizes fields and matches case-insensitively", () => {
     const rule = {
@@ -98,13 +184,24 @@ describe("spam rule boundaries", () => {
 });
 
 describe("platform service catalog", () => {
-  it("activates mail and calendar on Cloudflare only", () => {
-    expect(availableServices().map((service) => service.id)).toEqual(["mail", "calendar"]);
+  it("keeps all five active services on Cloudflare", () => {
+    expect(availableServices().map((service) => service.id)).toEqual(["mail", "calendar", "calls", "drive", "office"]);
+    for (const service of availableServices()) expect(service.providers).toEqual(["cloudflare"]);
     expect(getService("calendar")).toMatchObject({ status: "active", providers: ["cloudflare"] });
-    expect(SERVICE_CATALOG.map((service) => service.id)).toEqual(["mail", "calendar", "calls", "drive", "tasks"]);
+    expect(SERVICE_CATALOG.map((service) => service.id)).toEqual(["mail", "calendar", "calls", "drive", "office", "tasks"]);
     expect(getService("calendar")?.label).toBe("Flare Calendar");
     expect(getService("calls")?.label).toBe("Flare Calls");
     expect(getService("drive")?.label).toBe("Flare Drive");
+  });
+  it("limits meeting joins to room names on Cloudflare Meet", () => {
+    const url = newRoom();
+    expect(roomLink(url)).toBe(url);
+    expect(roomLink(`${url}/room`)).toBe(url);
+    expect(roomLink("abc123", true)).toBe(`${meetOrigin}/abc123`);
+    expect(roomLink("Studio")).toBe("");
+    for (const bad of ["//example.com/foo", `${meetOrigin}.example.com/code`, `${url}?token=example`, "new", "set-username", `${url}/other`, "room%2Fx"]) {
+      expect(roomLink(bad, true)).toBe("");
+    }
   });
 });
 

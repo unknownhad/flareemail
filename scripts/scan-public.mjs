@@ -199,7 +199,8 @@ export async function scanHistory(root, { deny = [], pullRequestMerge } = {}) {
         const version = `${childId}:${file}`;
         if (versions.has(version)) continue;
         versions.add(version);
-        if (!allowedFile(file)) {
+        // Scan the retired roadmap in older commits without permitting it in new exports or the index.
+        if (!allowedFile(file) && file !== "TODO.md") {
           failures.add(`${file}: not allowed in publishable history`);
           continue;
         }

@@ -1,213 +1,126 @@
 # Flaremail
 
-Webmail for your domains, running in your Cloudflare account.
+Run email for your domains in your own Cloudflare account. Each person signs in through Cloudflare Access and gets a private inbox, calendar and Drive. Open attachments in Office, save changes to Drive and add a meeting to your calendar from a message.
 
-Flaremail uses Workers, Email Routing, Email Sending, D1, R2, Queues and Access.
-It supports one owner with multiple addresses. There is no mail server or
-external SMTP service to maintain.
+**[Install on Cloudflare](docs/QUICKSTART.md)** · [Upgrade an existing mailbox](docs/DEPLOYMENT.md) · [Add users](docs/INSTALLER.md#private-user-accounts) · [Screenshots](docs/screenshots/README.md) · [User guide](docs/USAGE.md)
+
+[![Flaremail inbox showing unread mail, two domains, the five apps and the owner's Manage users control](docs/screenshots/mail-01-inbox.png)](docs/screenshots/mail-01-inbox.png)
+
+Flaremail is in beta. **Receiving and sending are separate.** Changing MX records affects every address on a domain. Sending is disabled on a new installation. Cloudflare permits [transactional email only](https://developers.cloudflare.com/email-service/reference/faq/). Check that your use qualifies before enabling it.
 
 ## Features
 
-- Inbox, sent mail, drafts, archive, starred messages, spam and trash.
-- Sidebar domain navigation and domain/address filters for messages, counts and drafts.
-- Search across sender names, sender addresses, subjects and indexed plain text.
-- Compose, reply, reply all, plain-text forwarding, To/Cc/Bcc, attachments and original `.eml` downloads.
-- Unread and total Inbox counts, high-contrast unread markers, and combinable **Unread** and **Attachments** filters.
-- Read/unread, star, archive, spam and reversible Trash actions, including page-scoped bulk selection.
-- Flare Calendar with month and agenda views, private timed and all-day events, and **Add to calendar** from a message.
-- Split reading or a full-width panel with double-click and **Expand message**.
-- Light, dark and system themes.
-- Inbox refresh every ten seconds, and when you return to the tab or reconnect.
-- An optional forwarding copy to a verified address.
-- Owner login through Cloudflare Access, with JWT verification in the Worker.
-- Sandboxed formatted email, bounded attached-image previews, and per-message consent before external images load. Scripts, active links and other remote resources remain blocked.
-- A local setup wizard with Cloudflare OAuth and API-token options.
-
-Cloudflare currently documents [Email Sending](https://developers.cloudflare.com/email-service/) as beta and [transactional-only](https://developers.cloudflare.com/email-service/reference/faq/). Marketing is prohibited. Check that your intended use is supported before enabling outbound mail. Sending to arbitrary recipients also requires a supported paid plan and quota.
+| App | What you can do |
+| --- | --- |
+| [Mail](docs/USAGE.md#everyday-use) | Filter by address, domain, unread status or attachments. Search sender, subject and message text. Save drafts, reply, forward, organize up to 50 messages at a time and export `.eml` files. |
+| [Calendar](docs/USAGE.md#flare-calendar) | Plan timed or all-day events in month, week and agenda views. Turn a message subject into an event and export `.ics` files. |
+| [Calls](docs/USAGE.md#flare-calls) | Create a room link, schedule it and see upcoming calls. Rooms open in Cloudflare's public Meet demo. **Anyone with the link can join.** |
+| [Drive](docs/USAGE.md#flare-drive) | Upload files up to **10 GiB** each, save mail attachments, search, star and restore files. Attach copies to outgoing mail, up to **10 MiB** total. |
+| [Office](docs/USAGE.md#flare-office) | Edit documents, spreadsheets and slides up to **16 MiB**, or text and Markdown up to **1 MiB**. Save to Drive, download changes or save a copy after a version conflict. |
 
 ## Screenshots
 
-Screenshots use example messages and addresses. Items marked **Soon** are not
-available yet. Select an image to view it full size.
+These are local captures with fictional accounts and content. Select any image to open it at full size.
 
-**Light inbox with configured-domain navigation**
+| Reading in dark mode | Writing a message |
+| :---: | :---: |
+| [![Expanded message with an attached image and external images blocked](docs/screenshots/mail-02-reader-dark.png)](docs/screenshots/mail-02-reader-dark.png) | [![Compose with a selected From address, To and Cc](docs/screenshots/mail-03-compose.png)](docs/screenshots/mail-03-compose.png) |
+| **Weekly calendar** | **Upcoming calls** |
+| [![Week view with timed events and an all-day deadline](docs/screenshots/mail-09-week.png)](docs/screenshots/mail-09-week.png) | [![Create a meeting or join a scheduled call](docs/screenshots/mail-05-calls.png)](docs/screenshots/mail-05-calls.png) |
+| **Private files** | **Document editor** |
+| [![Drive showing starred files and download controls](docs/screenshots/mail-06-drive.png)](docs/screenshots/mail-06-drive.png) | [![Editing a DOCX document in the browser](docs/screenshots/mail-10-editor.png)](docs/screenshots/mail-10-editor.png) |
 
-[![Flaremail light-theme inbox showing example messages, unread counts and domain navigation](docs/screenshots/mail-01-inbox.png)](docs/screenshots/mail-01-inbox.png)
-
-| Full-width reading in dark mode | Compose with multiple addresses |
-| --- | --- |
-| [![Flaremail dark-theme full-width reader displaying formatted example mail and a safe attached image](docs/screenshots/mail-02-reader-dark.png)](docs/screenshots/mail-02-reader-dark.png) | [![Flaremail compose window with example From, To and Cc addresses and an unsent draft](docs/screenshots/mail-03-compose.png)](docs/screenshots/mail-03-compose.png) |
-
-**Flare Calendar with the selected day's schedule**
-
-[![Month view of Flare Calendar with fictional timed and all-day events](docs/screenshots/mail-04-calendar.png)](docs/screenshots/mail-04-calendar.png)
-
-[Recreate these screenshots locally](docs/screenshots/README.md#mailbox).
+[Mobile inbox](docs/screenshots/mail-08-mobile.png) · [Month view](docs/screenshots/mail-04-calendar.png) · [Office launcher](docs/screenshots/mail-07-office.png) · [Manage users](docs/screenshots/mail-11-users.png) · [Spam](docs/screenshots/mail-12-spam.png) · [Trash](docs/screenshots/mail-13-trash.png) · [Installer walkthrough](docs/QUICKSTART.md)
 
 ## Install
 
-Requirements:
+For a **new** installation, use Node.js 24 or newer, npm, a Cloudflare DNS-managed domain, an unused inbox subdomain and a Zero Trust organization with a login provider or One-time PIN. Choose an owner login **outside every hosted mail domain** so you can sign in if mail delivery stops.
 
-- Node.js 24+ and npm.
-- A Cloudflare account with Workers, D1, R2 and Queues available.
-- Domains managed through Cloudflare DNS.
-- Cloudflare Zero Trust with a login provider or One-time PIN.
-- An owner/recovery email outside the domains you are setting up.
+You need Workers, D1, R2 and Queues. Review [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [Email Service pricing](https://developers.cloudflare.com/email-service/platform/pricing/) first. Cloudflare usage can incur charges.
 
-Cloudflare usage can incur charges. The installer does not change subscriptions.
+The clone command below downloads the default branch. If you are reading another branch, use **Code → Download ZIP** on that branch and start with `npm ci` in the extracted project. The web editors are included. For optional desktop LibreOffice, [prepare the runtime](docs/USAGE.md#enabling-the-office-engine) after `npm ci` and before setup.
 
 ```sh
+git clone https://github.com/unknownhad/flareemail.git
+cd flareemail
 npm ci
 npm run setup
 ```
 
-Open the full launch URL printed in the terminal. It contains a temporary setup key; reopen that URL if you reload the page.
+1. Open the full `127.0.0.1` URL printed by the installer. Keep its temporary key private. Connect with OAuth or a [scoped API token](docs/INSTALLER.md#api-token).
+2. Protect the entire inbox hostname with an exact-email, owner-only Access policy. Preview the resources and confirm **Provision & deploy**. The installer leaves mail routing and sender DNS unchanged.
+3. Verify owner access and denied access for an unlisted identity. Review the domain's existing mail setup before enabling Email Routing. Connect **one test address** and check a message and attachment from an independent inbox.
+4. Stop the installer. The deployed workspace runs on Cloudflare. Enable [outgoing mail](docs/INSTALLER.md#6-enable-sending) separately if eligible.
 
-Follow the **[setup guide](docs/QUICKSTART.md)** to connect Cloudflare, configure
-Access, deploy and test one alias before moving the rest.
+**[Follow the illustrated setup guide](docs/QUICKSTART.md)** for each screen and confirmation. The [installation reference](docs/INSTALLER.md) covers permissions, Access, interrupted setup, receiving rollback and manual Wrangler deployment.
 
-The installer does not replace MX records, change sender DNS, modify catch-all rules or delete mail. It refuses existing resource names rather than taking over another deployment. Receiving-route changes need a separate preview and confirmation.
+## Multiple users
 
-Stop the installer when finished. The mailbox runs on Cloudflare without it. Keep the setup port local; do not expose or tunnel it.
+| Example | Purpose |
+| --- | --- |
+| `owner@example.net` | Independent Cloudflare Access login for the installation owner |
+| `me@example.com` | Owner mailbox in `MAILBOX_ADDRESSES` |
+| `maya@example.net` | An independent Access login for a member |
+| `maya@example.com` | A fresh address in `MEMBER_ADDRESSES`, permanently assigned to that member |
 
-See [docs/INSTALLER.md](docs/INSTALLER.md) for token permissions, Access configuration, retries, rollback and manual installation.
+Reserve fresh addresses in the private configuration. In **Manage users**, assign them to the verified login. Then allow that exact email in Access, test sign-in and connect the receiving routes. [Follow the onboarding steps](docs/INSTALLER.md#private-user-accounts) in that order.
+
+The owner can manage membership. Flaremail limits mail, search, drafts, rules, events and files to the signed-in account, including for the owner. Suspension keeps the address and data reserved. Optional forwarding copies apply only to owner mail. Cloudflare and administrators with storage access can read the underlying data.
+
+## Spam and retention
+
+| Mail folder | Automatic deletion | How to keep a message |
+| --- | --- | --- |
+| Spam | After **30 days** | Choose **Move to Inbox** or move it to Archive. |
+| Trash | After **90 days** | Choose **Restore message** before the deadline. |
+
+The clock starts when a message enters the folder. Moving it out cancels the timer; moving it back starts a fresh one. Open a message to see the local deadline. The [scheduled cleanup](docs/DEPLOYMENT.md#mail-cleanup) removes the original, body, attachments and search entry. Separately saved Drive files, forwarded copies and backups are independent.
+
+An explicit SPF or DKIM failure reported by Cloudflare moves mail to Spam unless DMARC passes or the same method also passes. Missing checks, soft failures and temporary errors alone do not trigger this rule. Personal spam rules take priority. **Review Spam regularly:** forwarded messages can fail authentication, and unwanted messages can pass it.
 
 ## Usage and safety
 
-Flaremail is a single-user beta, not a shared mail service. Opening a message
-marks it read; **Mark as unread** restores its unread state. Trash keeps the
-original message and attachments.
+- Mail HTML opens in a sandbox. Loading external images can disclose your IP, site cookies and that you opened a message. Attachments have no malware scan. Only open trusted files in Office.
+- [Search](docs/USAGE.md#search) matches word prefixes in messages outside Spam and Trash. It excludes drafts and attachment contents.
+- Drafts keep text and recipients. Reattach files when reopening a draft. A `send_unknown` result needs a delivery check before you retry.
+- The workspace has no IMAP/POP service, mail-history importer, shared inboxes, simultaneous document editing or end-to-end encryption.
 
-External images load only when you allow them for that message view. Loading
-them can reveal your IP, site cookies and that you opened the email. Some
-tracking-like images are filtered, but not all tracking can be detected.
-Unsubscribe links require manual review.
-
-See [usage and safety](docs/USAGE.md) for controls, limits and sending policy.
-Attachments are not malware-scanned, and stored mail is not end-to-end encrypted.
+See [usage and limits](docs/USAGE.md) and [security and private reporting](SECURITY.md). Flaremail has not undergone an independent security audit.
 
 ## How it works
 
 ```text
-Incoming mail -> Email Routing -> Worker
-                                  |-> R2: original MIME
-                                  |-> D1: message index
-                                  |-> Queue -> parser -> R2: bodies and attachments
-                                  `-> optional forwarding copy
+Browser → Cloudflare Access → Worker → D1: accounts, message index, drafts, events, file metadata
+                                    → private R2: original mail, bodies, attachments, Drive files
 
-Browser -> Access -> Worker: JWT, owner and origin checks -> UI/API -> D1 + R2
-
-Compose -> D1: send reservation -> R2: archive -> Queue -> Email Sending
-Calendar -> Access -> Worker -> D1: personal events
+Incoming mail → Email Routing → Worker → Queue → MIME parsing and indexing
+Outgoing mail → Worker → private archive → Queue → Cloudflare Email Sending
+Cron Trigger  → Worker → expired mail and pending R2 cleanup
 ```
 
-Queues contain message IDs, not mail bodies. R2 has no public URL or bucket domain. The Worker checks authentication before serving the UI, API or downloads. `workers.dev` and preview URLs are disabled.
-
-This is not end-to-end encryption. Cloudflare and account administrators can access stored messages.
-
-Mail and Flare Calendar use the same Worker, Access policy and D1 database.
-Calendar requires no extra Cloudflare bindings or external account. See
-[usage](docs/USAGE.md#flare-calendar) and the [code layout](docs/ARCHITECTURE.md).
-
-## Search
-
-Search uses D1 FTS5 and matches word prefixes. Multiple words must all match. It currently indexes sender fields, subjects and message text, with inbound text limited to the first 262,144 UTF-16 code units.
-
-The search box searches across folders other than spam and trash, while keeping the selected domain and address filters. Recipients, attachments and drafts are not searched. Quoted phrases and operators such as `from:`, `after:` and `has:attachment` are not supported yet.
-
-The [search tasks](TODO.md#search) cover operators, filters, result highlighting and larger mailboxes.
-
-## Configuration and credentials
-
-The repository is `flareemail`; the app is called Flaremail. Package names,
-resource names and `EMAILFLARE_*` settings retain Emailflare for compatibility
-with existing installations.
-
-Private configuration, installation journals and routing snapshots are stored outside the checkout:
-
-| Platform | Default directory |
-| --- | --- |
-| Windows | `%LOCALAPPDATA%\emailflare` |
-| Linux / macOS | `$XDG_CONFIG_HOME/emailflare`, or `~/.config/emailflare` |
-
-Set `EMAILFLARE_HOME` to use another directory outside the source tree. `EMAILFLARE_INSTANCE` selects an installed instance; otherwise CLI commands use the last active one.
-
-API tokens entered in the wizard stay in process memory and must be entered again after restart. Wrangler stores OAuth credentials in the separate `cloudflare-auth` directory under private state, or its configured OS credential backend. Your normal Wrangler login is not replaced.
-
-Instance files contain addresses, account/resource IDs and Access settings, but not pasted API tokens. Keep this directory private, restrict its OS permissions and back it up separately. Do not commit it or include it in issue reports.
+One Worker serves the app and checks identity and membership. Queue jobs carry message IDs. Editors run in the browser. Shared infrastructure means shared Cloudflare quotas. See [architecture and account isolation](docs/ARCHITECTURE.md#private-workspaces).
 
 ## Development and deployment
 
-```sh
-npm run check          # TypeScript, backend/installer tests and build
-npm run test:browser   # Mailbox and installer browser tests
-npm run scan:public    # Source and Git index privacy checks
-npm run scan:history   # Reachable historical files and commit metadata
-npm audit
-```
+**Already running Flaremail?** Use the [deployment and recovery guide](docs/DEPLOYMENT.md). Back up D1, R2 and private configuration together, review the migrations, and deploy the matching Worker in a maintenance window. Never run single-user code against a database containing member data.
 
-Tests use local Worker resources and example messages; sending and provisioning
-APIs are mocked. Test login, delivery and backup restoration on your own
-installation. The project has not had an independent security audit.
+### Configuration and credentials
 
-`npm run dev` starts the local UI. `npm run dev:worker` uses the active private config and still requires Access authentication.
+The installer keeps [private configuration](docs/DEPLOYMENT.md#select-the-installation) outside the repository. The package name and `EMAILFLARE_*` variables retain their original spelling for compatibility. Never publish the installer URL, tokens, configuration, mail or backups.
 
-For an existing installation, back up D1 and apply migrations **before**
-deploying the updated Worker. `0003_mail_counts.sql` initializes folder counts
-from your existing mail and keeps them updated. `0004_calendar.sql` creates
-the personal events table. The setup wizard runs migrations on new installs.
+### Mailbox export and backup
+
+Open a message and choose **Export .eml** to download it. Sent mail exports use the archived copy. For all accounts, use the [D1 and R2 backup and restore procedure](docs/DEPLOYMENT.md#back-up-d1-and-r2). `npm run export:template` exports source code only.
+
+### Contributing
 
 ```sh
-npm run db:remote
-npm run deploy
-npm run verify:private -- https://inbox.example.com
+npm ci
+npm run check
 ```
 
-Review migrations before running `db:remote`. Token-based CLI deployments need `CLOUDFLARE_API_TOKEN` in the terminal environment; OAuth deployments use the setup login. Do not save tokens in source files or shell history.
-
-## Known limits
-
-- No conversation view, labels, general-purpose rules, contacts or scheduled sending yet.
-- Forwarding quotes plain text. Reattach any files manually. Calendar supports one personal calendar; recurrence, invitations, reminders and provider sync are not implemented.
-- Spam rules support sender/subject matching now. Source-IP rules are stored for trusted future adapters only because the current email event does not expose a trusted source IP.
-- External images require per-view consent; the browser then contacts those servers directly, revealing IP/open information and potentially site cookies. Known trackers are filtered, but arbitrary images can still track. Other remote resources and active links stay blocked.
-- No IMAP/POP service, mail-history importer, multi-user hosting or offline cache.
-- Drafts save text and recipients, not attachments. Reattach files when reopening them.
-- Trash is retained indefinitely; there is no permanent-delete UI or retention policy.
-- Message display is capped at 2,097,152 UTF-16 code units each for text and HTML. Original MIME is retained.
-- Inbound MIME parsing is bounded by message size, aggregate headers, part count, nesting depth and forwarded-address count; malformed mail remains available as the original `.eml`.
-- CID/data raster images support PNG, JPEG, GIF and WebP, up to 2 MiB and 16 megapixels each; CID previews total at most 8 MiB and message previews process at most 24 images. Unsupported attachments remain download-only.
-- Attachments are not malware-scanned. Spam classification and bounce/event handling are limited.
-- Provider acceptance does not mean delivery. An uncertain send is recorded as `send_unknown` and is not automatically resent.
-- Sent `.eml` files are local archives, not the final wire message generated by Cloudflare.
-
-Planned work and dependencies are tracked in [TODO.md](TODO.md).
-
-## Maintenance
-
-Back up both D1 and R2: a database export does not include message objects. Test restoration before relying on the mailbox for important mail. [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) covers database recovery, not R2.
-
-Monitor the main and dead-letter queues, parse failures, failed/unknown sends, forwarding failures and Cloudflare quotas. Keep the independent owner email protected with MFA.
-
-For receiving rollback, restore only the selected exact-address rules from the private routing snapshot. Do not restore an entire zone or delete stored mail. Existing mail in other providers is not imported or deleted.
-
-See [SECURITY.md](SECURITY.md) for access controls, storage handling and reporting.
-
-## Contributing
-
-```sh
-git config core.hooksPath .githooks
-npm run scan:public
-npm run export:template
-```
-
-The hook checks staged files. Source exports exclude configuration, credentials,
-mail, logs and build output. Review diffs and commit metadata too; the scanner
-cannot catch every secret.
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR. Maintainers can find
-repository settings and release checks in [docs/RELEASING.md](docs/RELEASING.md).
+This runs TypeScript, Worker, installer and release tests and builds the UI. [Contributor instructions](CONTRIBUTING.md#local-checks) cover Chromium, Firefox, WebKit and privacy checks. GitHub Actions runs tests without production credentials or a deployment step. See [maintainer notes](docs/RELEASING.md) for the release policy.
 
 ## License
 
-No license has been selected. Flaremail is not an official Cloudflare product.
+No license has been selected. Flaremail is an independent project unaffiliated with Cloudflare.

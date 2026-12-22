@@ -1,12 +1,69 @@
-import { useEffect, useRef } from "react";
-import { Archive, ArrowLeft, CalendarPlus, Download, FileText, Forward, Inbox, Mail, Maximize2, Minimize2, Paperclip, Reply, ReplyAll, Shield, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Archive, ArrowLeft, CalendarPlus, Download, FileText, Forward, HardDrive, Inbox, Mail, Maximize2, Minimize2, Paperclip, Reply, ReplyAll, Shield, Trash2 } from "lucide-react";
 import MessageBody from "../MessageBody";
 import type { FullMessage, MailSummary } from "../types";
 import { formatBytes, initials, statusLabel } from "../mailbox";
 import type { DraftAction } from "../message-draft";
+import { validName, type DriveFile } from "../../shared/drive";
+import { editable, editorUrl, putFile } from "../drive/files";
+import { workspaceHeaders } from "../api";
+import { retentionMs } from "../../shared/retention";
+
+function Attachment({ item, messageId }: { item: FullMessage["attachments"][number]; messageId: string }) {
+  const [saved, setSaved] = useState<DriveFile>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const url = `/api/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(item.id)}`;
+  async function save() {
+    if (saving || saved) return;
+    setSaving(true);
+    setError("");
+    try {
+      if (!validName(item.filename)) throw new Error("Download this attachment and rename it before uploading to Drive.");
+      const response = await fetch(url, {
+        credentials: "same-origin", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(30000),
+        headers: workspaceHeaders(),
+      });
+      if (!response.ok || !response.headers.get("Content-Type")?.startsWith("application/octet-stream")) {
+        throw new Error("Attachment unavailable. Check your sign-in and try again.");
+      }
+      const blob = await response.blob();
+      if (blob.size !== item.size) throw new Error("The attachment download was incomplete.");
+      setSaved(await putFile(crypto.randomUUID(), item.filename, 0, blob));
+    } catch (err) { setError((err as Error).message); }
+    finally { setSaving(false); }
+  }
+  return <div className="attachment-actions">
+    <a className="attachment" href={url}>
+      <FileText size={20} /><span><strong>{item.filename}</strong><small>{formatBytes(item.size)} · Download</small></span><Download size={16} />
+    </a>
+    {saved ? <span role="status">Saved · <a href={editable(saved) ? editorUrl(saved) : "/drive"}>{editable(saved) ? "Open in Office" : "View Drive"}</a></span> :
+      <button className="quiet-button" disabled={saving} onClick={() => void save()} aria-label={`Save ${item.filename} to Drive`}>
+        <HardDrive size={16} />{saving ? "Saving…" : "Save to Drive"}
+      </button>}
+    {error && <span role="alert" className="inline-error">{error}</span>}
+  </div>;
+}
 
 function safeUnsubscribeUrl(value: string) {
   return /^(?:https:|mailto:)/i.test(value) ? value : undefined;
+}
+
+function RetentionNotice({ message }: { message: FullMessage }) {
+  const { folder, spam_reason, retention_started_at } = message;
+  if (folder !== "spam" && folder !== "trash") return null;
+  const expires = typeof retention_started_at === "number"
+    ? new Date(retention_started_at + retentionMs[folder]) : null;
+  const reason = folder === "spam" && spam_reason;
+  if (!reason && !expires) return null;
+  return <div className="setup-banner">
+    {folder === "spam" ? <Shield size={16} /> : <Trash2 size={16} />}
+    <div>
+      {reason && <strong>{reason}</strong>}
+      {expires && <div>Move this message out of {folder === "spam" ? "Spam" : "Trash"} before{" "}
+        <time dateTime={expires.toISOString()}>{expires.toLocaleString()}</time> to keep it.</div>}
+    </div>
+  </div>;
 }
 
 type MessageReaderProps = {
@@ -51,6 +108,7 @@ export default function MessageReader({ selected, reading, expanded, onToggleExp
       <div className="reader-header">
         <div className="message-address-label">{selected.mailbox}</div>
         <h2 ref={heading} tabIndex={-1}>{selected.subject || "(No subject)"}</h2>
+        <RetentionNotice message={selected} />
         <div className="sender-detail">
           <span className="avatar avatar-1">{initials(selected.from_name || selected.from_address)}</span>
           <div><strong>{selected.from_name || selected.from_address}</strong>
@@ -81,9 +139,7 @@ export default function MessageReader({ selected, reading, expanded, onToggleExp
       </section>}
       {selected.attachments.length > 0 && <section className="attachments">
         <h3><Paperclip size={14} />{selected.attachments.length} {selected.attachments.length === 1 ? "attachment" : "attachments"}</h3>
-        {selected.attachments.map((attachment) => <a className="attachment" href={`/api/messages/${selected.id}/attachments/${attachment.id}`} key={attachment.id}>
-          <FileText size={20} /><span><strong>{attachment.filename}</strong><small>{formatBytes(attachment.size)} · Download only</small></span><Download size={16} />
-        </a>)}
+        {selected.attachments.map((attachment) => <Attachment key={`${selected.id}:${attachment.id}`} item={attachment} messageId={selected.id} />)}
       </section>}
       <div className="reader-bottom">
         <button className="secondary-button" onClick={() => onRespond(selected, "reply")}><Reply size={16} />Reply</button>

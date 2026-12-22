@@ -12,10 +12,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  verify:
-    name: verify
+  checks:
+    name: Test ${{ matrix.suite }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [source, chromium, firefox, webkit]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,9 +30,36 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run scan:public
-      - run: npm run scan:history
-      - run: npm run check
-      - run: npx playwright install --with-deps chromium
-      - run: npm run test:browser
-      - run: npm audit --audit-level=high
+      - name: Check source, history and public attribution
+        if: matrix.suite == 'source'
+        run: |
+          npm run scan:public
+          npm run scan:public -- --staged
+          npm run scan:history
+      - name: Typecheck, test Workers, installer and release policy, and build
+        if: matrix.suite == 'source'
+        run: npm run check
+      - name: Audit dependencies
+        if: matrix.suite == 'source'
+        run: npm audit --audit-level=high
+      - name: Verify and build the optional desktop Office runtime
+        if: matrix.suite == 'chromium'
+        run: |
+          npm run office:prepare -- --download
+          npm run build
+      - name: Install browser and system dependencies
+        if: matrix.suite != 'source'
+        run: npx playwright install --with-deps ${{ matrix.suite }}
+      - name: Test the workspace and installer
+        if: matrix.suite != 'source'
+        run: npm run test:browser:all -- --project=${{ matrix.suite }}
+
+  # Keep the required status stable and fail closed on skipped or failed jobs.
+  verify:
+    name: verify
+    needs: checks
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: test "${{ needs.checks.result }}" = success

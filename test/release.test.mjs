@@ -1,13 +1,45 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { posix, resolve } from "node:path";
 import { configureRepository, loadPolicy, materializeRulesets, repositorySettings, rulesetMatches, workflowSettings } from "../scripts/repository-guards.mjs";
 import { inspectCommit, inspectText } from "../scripts/scan-public.mjs";
+import { publicFiles } from "../scripts/public-files.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const policy = await loadPolicy(root);
 const expected = materializeRulesets(policy.templates, 12345);
+
+test("documentation links and headings resolve in the public source export", async () => {
+  const files = new Set(await publicFiles(root));
+  const pages = new Map();
+  for (const path of files) {
+    if (path.endsWith(".md")) pages.set(path, await readFile(resolve(root, path), "utf8"));
+  }
+  for (const [path, text] of pages) {
+    for (const [, link] of text.matchAll(/\]\(([^)]+)\)/g)) {
+      if (/^https?:\/\//.test(link)) continue;
+      const [file, anchor] = link.split("#");
+      const target = file ? posix.join(posix.dirname(path), file) : path;
+      assert.ok(files.has(target), `Missing link target in ${path}: ${link}`);
+      if (!anchor || !pages.has(target)) continue;
+      const headings = [...pages.get(target).matchAll(/^#{1,6} (.+)$/gm)].map(([, title]) =>
+        title.trim().toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, "").replaceAll(" ", "-"));
+      assert.ok(headings.includes(anchor), `Missing heading in ${path}: ${link}`);
+    }
+  }
+});
+
+test("the screenshot gallery embeds every published capture and setup shows every wizard step", async () => {
+  const gallery = await readFile(resolve(root, "docs/screenshots/README.md"), "utf8");
+  const setup = await readFile(resolve(root, "docs/QUICKSTART.md"), "utf8");
+  const images = (text) => [...text.matchAll(/!\[[^\]]+\]\(([^)]+\.png)\)/g)].map(([, src]) => src).sort();
+  const captures = (await publicFiles(root)).filter((path) => path.startsWith("docs/screenshots/") && path.endsWith(".png"));
+  assert.ok(captures.some((file) => file.includes("/mail-")));
+  assert.ok(captures.some((file) => file.includes("/setup-")));
+  assert.deepEqual(images(gallery), captures.map((path) => posix.basename(path)));
+  assert.deepEqual(images(setup), captures.filter((path) => path.includes("/setup-")).map((path) => path.slice("docs/".length)));
+});
 
 async function fakeRepository(visibility = "public") {
   const calls = [];
@@ -220,10 +252,27 @@ test("CI pins actions, uses unprivileged PRs and runs privacy and browser checks
   assert.equal(actions.length, 2);
   assert.deepEqual([...actions].sort(), policy.allowedActions.patterns_allowed);
   for (const action of actions) assert.match(action, /^actions\/(?:checkout|setup-node)@[a-f0-9]{40}$/);
-  for (const expected of ["contents: read", "persist-credentials: false", "fetch-depth: 0", "name: verify", "npm run scan:public", "npm run scan:history", "npm run check", "npm run test:browser", "npm audit"]) {
+  for (const expected of ["contents: read", "persist-credentials: false", "fetch-depth: 0", "name: verify",
+    "npm run scan:public", "npm run scan:public -- --staged", "npm run scan:history", "npm run check", "npm audit --audit-level=high"]) {
     assert.ok(workflow.includes(expected), expected);
   }
-  assert.doesNotMatch(workflow, /pull_request_target|secrets\.|write-all|contents:\s*write|npm run deploy|upload-artifact/);
+  assert.doesNotMatch(workflow, /pull_request_target|secrets[.[]|write-all|:\s*write\b|deploy|db:remote|--remote|wrangler|upload-artifact|continue-on-error/);
+});
+
+test("every CI suite gates verify, including the desktop engine and cross-browser tests", async () => {
+  const workflow = await readFile(resolve(root, ".github/workflows/check.yml"), "utf8");
+  const [checks, verify] = workflow.split(/\n  verify:\s*\n/);
+  assert.match(checks, /fail-fast: false/);
+  assert.match(checks, /suite: \[source, chromium, firefox, webkit\]/);
+  assert.match(checks, /if: matrix\.suite == 'chromium'\s+run: \|\s+npm run office:prepare -- --download\s+npm run build/);
+  assert.ok(checks.includes("npx playwright install --with-deps ${{ matrix.suite }}"));
+  assert.ok(checks.includes("npm run test:browser:all -- --project=${{ matrix.suite }}"));
+  assert.match(verify, /needs: checks\s+if: always\(\)/);
+  assert.ok(verify.includes('test "${{ needs.checks.result }}" = success'));
+  const { scripts } = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
+  assert.equal(scripts["test:browser:all"], "playwright test");
+  assert.equal(scripts.check, "npm run typecheck && npm test && npm run build");
+  assert.equal(scripts.test, "vitest run && npm run test:installer && npm run test:release");
 });
 
 test("commit metadata accepts example/noreply attribution but flags personal email and embedded credentials", () => {

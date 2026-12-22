@@ -76,6 +76,7 @@ action("saved", async () => {
     button.className = "secondary";
     button.textContent = `${item.settings.name} (${item.deployed ? "deployed" : "unfinished"})`;
     button.addEventListener("click", () => {
+      $("memberAddresses").value = "";
       for (const [name, value] of Object.entries(item.settings)) if ($(name)) $(name).value = Array.isArray(value) ? value.join("\n") : value;
       $("mail-instance").value = item.settings.name;
       formVersion++;

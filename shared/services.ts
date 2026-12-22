@@ -5,7 +5,7 @@
  * supporting optional Google adapters. Provider credentials and sync state
  * never belong in this catalog.
  */
-export type ServiceId = "mail" | "calendar" | "calls" | "drive" | "tasks";
+export type ServiceId = "mail" | "calendar" | "calls" | "drive" | "office" | "tasks";
 export type ServiceProvider = "cloudflare" | "google";
 export type ServiceStatus = "active" | "planned";
 
@@ -39,17 +39,25 @@ export const SERVICE_CATALOG = [
     id: "calls",
     label: "Flare Calls",
     route: "/calls",
-    status: "planned",
+    status: "active",
     providers: ["cloudflare"],
-    description: "Owner-controlled calls backed by a supported Cloudflare media product.",
+    description: "Create and join Cloudflare Meet rooms.",
   },
   {
     id: "drive",
     label: "Flare Drive",
     route: "/drive",
-    status: "planned",
-    providers: ["google"],
-    description: "An optional, explicitly authorized Google Drive connection.",
+    status: "active",
+    providers: ["cloudflare"],
+    description: "Private files in your Cloudflare account.",
+  },
+  {
+    id: "office",
+    label: "Flare Office",
+    route: "/office",
+    status: "active",
+    providers: ["cloudflare"],
+    description: "Edit documents in the browser and save them to Flare Drive.",
   },
   {
     id: "tasks",

@@ -30,6 +30,13 @@ export interface OutboundMessage {
 
 export type MailJob = { kind: "ingest" | "send"; id: string };
 
+export interface Account {
+  id: string;
+  login: string;
+  revision: number;
+  addresses: string[];
+}
+
 export interface Env {
   MAIL_DB: D1Database;
   MAIL_BUCKET: R2Bucket;
@@ -39,6 +46,7 @@ export interface Env {
   APP_ORIGIN: string;
   OWNER_EMAIL: string;
   MAILBOX_ADDRESSES: string;
+  MEMBER_ADDRESSES?: string;
   FORWARD_TO: string;
   ACCESS_TEAM_DOMAIN: string;
   ACCESS_AUD: string;
@@ -48,6 +56,8 @@ export interface Env {
 
 export interface MessageRow {
   id: string;
+  user_id: string;
+  user_revision: number;
   mailbox: string;
   direction: "inbound" | "outbound";
   folder: string;
@@ -71,6 +81,10 @@ export interface MessageRow {
   raw_key: string | null;
   content_key: string | null;
   payload_key: string | null;
+  send_key: string | null;
+  payload_hash: string | null;
+  delivery_key: string | null;
+  retention_started_at: number | null;
   provider_message_id: string | null;
   error_code: string | null;
   forward_status: string | null;

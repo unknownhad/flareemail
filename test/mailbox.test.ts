@@ -6,8 +6,9 @@ import { createMimeMessage } from "mimetext";
 import worker from "../worker/index";
 import { authenticate, checkOrigin, downloadHeaders, readLimited, secureResponse } from "../worker/security";
 import { enforceSendLimit, ingestEmail, receiveEmail, sendQueued } from "../worker/mail";
-import { normalizeEmail, searchQuery, validateSend } from "../worker/validation";
+import { mailboxAddresses, normalizeEmail, searchQuery, validateSend } from "../worker/validation";
 import type { Env, MailJob, MessageRow } from "../worker/types";
+import { driveLimit, drivePartSize, singleUploadLimit } from "../shared/drive";
 import { MAX_INLINE_IMAGE_BYTES } from "../shared/images";
 import { PNG_BASE64, PNG_DATA_URL, pngBytes } from "./image-fixture";
 
@@ -29,7 +30,7 @@ async function signed(email = env.OWNER_EMAIL, overrides: Record<string, unknown
   return new SignJWT({ email, ...overrides })
     .setProtectedHeader({ alg: "RS256", kid: "test-key" })
     .setIssuer(env.ACCESS_TEAM_DOMAIN).setAudience(env.ACCESS_AUD)
-    .setSubject("test-owner-id").setIssuedAt().setExpirationTime(expiration).sign(keys.privateKey);
+    .setSubject(String(overrides.sub ?? "test-owner-id")).setIssuedAt().setExpirationTime(expiration).sign(keys.privateKey);
 }
 
 function request(path: string, init: RequestInit = {}, auth = token) {
@@ -43,11 +44,11 @@ function asJson(method: string, body: unknown): RequestInit {
 }
 const payload = { from: "me@example.com", to: ["recipient@example.net"], cc: [], bcc: [], subject: "A test conversation", text: "Hello from my private mailbox. searchablemango" };
 
-function sendRequest(key: string, override: Record<string, unknown> = {}, withFile = false) {
+function sendRequest(key: string, override: Record<string, unknown> = {}, withFile = false, auth = token) {
   const form = new FormData();
   form.append("message", JSON.stringify({ ...payload, ...override }));
   if (withFile) form.append("attachment", new File(["private attachment"], "notes.txt", { type: "text/plain" }));
-  return request("/api/send", { method: "POST", headers: { "Idempotency-Key": key }, body: form });
+  return request("/api/send", { method: "POST", headers: { "Idempotency-Key": key }, body: form }, auth);
 }
 function inbound(to = "me@example.com", raw?: string, attachmentFilename = "proof.txt", subject = "Inbound searchablepineapple") {
   const mime = createMimeMessage();
@@ -82,7 +83,7 @@ beforeEach(async () => {
   queued.length = 0;
   send.mockReset();
   send.mockResolvedValue({ messageId: "<provider-test@example.net>" });
-  await env.MAIL_DB.batch(["attachments", "messages", "drafts", "rate_limits", "spam_rules", "calendar_events"].map((table) => env.MAIL_DB.prepare(`DELETE FROM ${table}`)));
+  await env.MAIL_DB.batch(["attachments", "messages", "drafts", "rate_limits", "spam_rules", "calendar_events", "drive_files", "drive_cleanup"].map((table) => env.MAIL_DB.prepare(`DELETE FROM ${table}`)));
 });
 
 describe("authentication and privacy boundaries", () => {
@@ -101,14 +102,14 @@ describe("authentication and privacy boundaries", () => {
     await expect(authenticate(request("/", {}, "a.b.c"), testEnv(), localKeys)).rejects.toMatchObject({ status: 403 });
   });
   it("accepts a valid signed owner identity", async () => {
-    expect(await authenticate(request("/"), testEnv(), localKeys)).toBe(env.OWNER_EMAIL);
+    expect(await authenticate(request("/"), testEnv(), localKeys)).toMatchObject({ id: "owner", login: env.OWNER_EMAIL });
     const response = await worker.fetch(request("/api/session"), testEnv());
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ owner: env.OWNER_EMAIL, addresses: ["me@example.com", "support@example.com"] });
   });
   it("accepts a valid 24-hour session but never extends an expired token", async () => {
     const dayToken = await signed(env.OWNER_EMAIL, {}, "24h");
-    expect(await authenticate(request("/", {}, dayToken), testEnv(), localKeys)).toBe(env.OWNER_EMAIL);
+    expect(await authenticate(request("/", {}, dayToken), testEnv(), localKeys)).toMatchObject({ id: "owner", login: env.OWNER_EMAIL });
     const expired = await signed(env.OWNER_EMAIL, {}, "-1s");
     await expect(authenticate(request("/", {}, expired), testEnv(), localKeys)).rejects.toMatchObject({ status: 403 });
   });
@@ -155,16 +156,17 @@ describe("authentication and privacy boundaries", () => {
 
 describe("validation", () => {
   it("permits configured From addresses across domains, but never arbitrary aliases on those domains", () => {
-    const multi = { MAILBOX_ADDRESSES: "me@example.com,contact@second.example" };
+    const multi = ["me@example.com", "contact@second.example"];
     expect(validateSend({ ...payload, from: "contact@second.example" }, multi).from).toBe("contact@second.example");
     expect(() => validateSend({ ...payload, from: "unlisted@second.example" }, multi)).toThrow();
   });
   it("allows only configured senders and rejects header injection", () => {
-    expect(() => validateSend({ ...payload, from: "someone@example.org" }, env)).toThrow();
-    expect(() => validateSend({ ...payload, subject: "hello\r\nBcc: evil@example.org" }, env)).toThrow();
+    const allowed = mailboxAddresses(env);
+    expect(() => validateSend({ ...payload, from: "someone@example.org" }, allowed)).toThrow();
+    expect(() => validateSend({ ...payload, subject: "hello\r\nBcc: evil@example.org" }, allowed)).toThrow();
     expect(() => normalizeEmail("Name <user@example.com>")).toThrow();
-    expect(() => validateSend({ ...payload, cc: payload.to }, env)).toThrow();
-    expect(validateSend(payload, env).from).toBe("me@example.com");
+    expect(() => validateSend({ ...payload, cc: payload.to }, allowed)).toThrow();
+    expect(validateSend(payload, allowed).from).toBe("me@example.com");
   });
   it("treats search terms as literals, not SQL or FTS operators", () => {
     expect(searchQuery('hello OR "world"')).toBe('"hello"* AND "OR"* AND """world"""*');
@@ -500,6 +502,240 @@ describe("inbound storage and reading", () => {
   });
 });
 
+describe("workspace and private Drive", () => {
+  const path = "/api/drive/files";
+  let id: string;
+  let file: string;
+  beforeEach(() => {
+    id = crypto.randomUUID();
+    file = `${path}/${id}`;
+  });
+  const contents = async (response: Response) => new TextDecoder().decode(await response.arrayBuffer());
+  const put = (name = "résumé.txt", body = "Hello", version = 0, at = file) => worker.fetch(request(at, {
+    method: "PUT", body, headers: { "Content-Type": "application/octet-stream", "X-Flare-Name": encodeURIComponent(name), "X-Flare-Version": `${version}` },
+  }), testEnv());
+  const get = (url: string) => worker.fetch(request(url), testEnv());
+  const patch = (fields: Record<string, unknown>) => worker.fetch(request(file, asJson("PATCH", fields)), testEnv());
+  const remove = (version: number) => worker.fetch(request(file, asJson("DELETE", { version })), testEnv());
+
+  it("protects every service, engine asset, file and download and isolates the editor", async () => {
+    for (const url of ["/calls", "/drive", "/office", "/office/edit", "/office/edit?desktop=1", "/assets/office-engine.worker-example.js", "/office-engine/soffice.js", "/office-engine/soffice.wasm.0.bin", path, file, `${file}/download`, `${file}/upload`, `${file}/complete`]) {
+      expect((await worker.fetch(request(url, {}, ""), testEnv())).status).toBe(401);
+      expect((await worker.fetch(request(url, {}, await signed("other@example.com")), testEnv())).status).toBe(403);
+      const response = await get(url);
+      const editor = ["/office/edit?desktop=1", "/office-engine/soffice.js"].includes(url);
+      if (url === "/office/edit") expect(response.headers.get("Content-Security-Policy")).toContain("img-src 'self' data: blob:;");
+      expect(response.headers.get("Content-Security-Policy")?.includes("'wasm-unsafe-eval'")).toBe(editor);
+      expect(response.headers.get("Content-Security-Policy")).not.toContain("'unsafe-eval'");
+      expect(response.headers.get("Cross-Origin-Embedder-Policy")).toBe(editor ? "require-corp" : null);
+      expect(response.headers.get("Permissions-Policy")).toContain("camera=(), microphone=()");
+    }
+    const cross = request(file, { method: "PUT", headers: { Origin: "https://other.example" } });
+    expect((await worker.fetch(cross, testEnv())).status).toBe(403);
+  });
+  it("combines Drive file kinds with case-insensitive search and stable sorting", async () => {
+    await put("Report.DOCX", "Document");
+    await put("Annual report.rtf", "small", 0, `${path}/${crypto.randomUUID()}`);
+    await put("Report.csv", "Name,Value", 0, `${path}/${crypto.randomUUID()}`);
+    await put("Report.png", "Image", 0, `${path}/${crypto.randomUUID()}`);
+    const list = async (query: string) => (await (await get(`${path}?${query}`)).json<{ files: { name: string }[] }>()).files.map(({ name }) => name);
+    expect(await list("view=office&sort=name&q=REPORT")).toEqual(["Annual report.rtf", "Report.csv", "Report.DOCX"]);
+    expect(await list("kind=documents&sort=size")).toEqual(["Report.DOCX", "Annual report.rtf"]);
+    expect(await list("kind=spreadsheets")).toEqual(["Report.csv"]);
+    expect((await get(`${path}?sort=other`)).status).toBe(400);
+    expect((await get(`${path}?kind=other`)).status).toBe(400);
+  });
+  it("round-trips bytes, excludes R2 keys from metadata and checks revisions", async () => {
+    const created = await put();
+    expect(created.status).toBe(201);
+    const data = await created.json<{ file: Record<string, unknown> }>();
+    expect(data.file).toMatchObject({ name: "résumé.txt", size: 5, id, version: 1, trashed: false, starred: false });
+    expect(data.file).not.toHaveProperty("object_key");
+    expect(await (await get(file)).json()).toEqual(data);
+    const download = await get(`${file}/download?version=1`);
+    expect(download.headers.get("Content-Type")).toBe("application/octet-stream");
+    expect(download.headers.get("Content-Disposition")).toContain("attachment;");
+    expect(download.headers.get("Cache-Control")).toContain("no-store");
+    expect(await contents(download)).toBe("Hello");
+    expect((await put("replaced.md", "New content", 1)).status).toBe(200);
+    expect((await put("conflict.txt", "Stale", 1)).status).toBe(409);
+    expect((await put()).status).toBe(409);
+    expect((await get(`${file}/download?version=1`)).status).toBe(409);
+    expect(await contents(await get(`${file}/download`))).toBe("New content");
+    expect((await env.MAIL_BUCKET.list({ prefix: `drive/${id}/` })).objects.length).toBe(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+  const startUpload = async (size: number, version = 0) => {
+    const headers = {
+      "X-Flare-Name": "video.mp4", "X-Flare-Size": String(size), "X-Flare-Version": String(version),
+    };
+    const response = await worker.fetch(request(`${file}/upload`, { method: "POST", headers }), testEnv());
+    expect(response.status).toBe(201);
+    const result = await response.json<{ nonce: string; uploadId: string }>();
+    expect(result).not.toHaveProperty("key");
+    return { ...headers, "X-Flare-Nonce": result.nonce, "X-Flare-Upload": result.uploadId };
+  };
+  const part = (headers: Record<string, string>, number: number, body: Uint8Array<ArrayBuffer>) =>
+    worker.fetch(request(`${file}/upload?part=${number}`, {
+      method: "PUT", body, headers: { ...headers, "Content-Type": "application/octet-stream" },
+    }), testEnv());
+  const complete = (headers: Record<string, string>, etags: string[]) => worker.fetch(request(`${file}/complete`, {
+    method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(etags),
+  }), testEnv());
+  const abort = (headers: Record<string, string>) =>
+    worker.fetch(request(`${file}/upload`, { method: "DELETE", headers }), testEnv());
+  const range = (value: string, etag?: string) => worker.fetch(request(`${file}/download?version=1`, {
+    headers: { Range: value, ...(etag && { "If-Range": etag }) },
+  }), testEnv());
+
+  it("publishes only complete multipart uploads and streams exact ranges across part boundaries", async () => {
+    const size = 2 * drivePartSize + 5;
+    const headers = await startUpload(size);
+    const tags: string[] = [];
+    const sendPart = async (number: number, bytes: Uint8Array<ArrayBuffer>) => {
+      const result = await part(headers, number, bytes);
+      expect(result.status).toBe(200);
+      tags[number - 1] = (await result.json<{ etag: string }>()).etag;
+    };
+    const bytes = new Uint8Array(drivePartSize);
+    await sendPart(1, bytes.fill(11));
+    await sendPart(2, bytes.fill(22));
+    expect((await get(file)).status).toBe(404);
+    expect((await complete(headers, tags)).status).toBe(400);
+    await sendPart(3, new Uint8Array(5).fill(33));
+    const done = await complete(headers, tags);
+    expect(done.status).toBe(201);
+    expect(await done.json()).toMatchObject({ file: { id, size, name: "video.mp4", version: 1 } });
+    const first = await range(`bytes=${drivePartSize - 1}-${drivePartSize + 1}`);
+    expect(first.status).toBe(206);
+    expect(first.headers.get("Content-Range")).toBe(`bytes ${drivePartSize - 1}-${drivePartSize + 1}/${size}`);
+    expect([...new Uint8Array(await first.arrayBuffer())]).toEqual([11, 22, 22]);
+    const last = await range("bytes=-6", first.headers.get("ETag")!);
+    expect([...new Uint8Array(await last.arrayBuffer())]).toEqual([22, 33, 33, 33, 33, 33]);
+    const full = await get(`${file}/download`);
+    expect(full.headers.get("Accept-Ranges")).toBe("bytes");
+    const reader = full.body!.getReader();
+    let received = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+    }
+    expect(received).toBe(size);
+    expect((await env.MAIL_BUCKET.list({ prefix: `drive/${id}/` })).objects).toHaveLength(1);
+  });
+  it("enforces upload geometry, authenticated origin, cancellation and the 10 GiB upper bound", async () => {
+    expect(driveLimit).toBe(10 * 1024 ** 3);
+    const start = { method: "POST", headers: { "X-Flare-Name": "image.bin", "X-Flare-Version": "0", "X-Flare-Size": String(driveLimit + 1) } };
+    const url = `${file}/upload`;
+    expect((await worker.fetch(request(url, start, ""), testEnv())).status).toBe(401);
+    expect((await worker.fetch(request(url, { ...start, headers: { ...start.headers, Origin: "https://other.example" } }), testEnv())).status).toBe(403);
+    expect((await worker.fetch(request(url, start), testEnv())).status).toBe(413);
+    const max = await startUpload(driveLimit);
+    expect((await abort(max)).status).toBe(200);
+    const headers = await startUpload(2 * drivePartSize + 1);
+    for (const index of [0, 1, 2, 4, 1.5]) expect((await part(headers, index, new Uint8Array(1))).status).toBe(400);
+    expect((await part(headers, 3, new Uint8Array(2))).status).toBe(413);
+    expect((await part({ ...headers, "X-Flare-Nonce": "../mail" }, 3, new Uint8Array(1))).status).toBe(400);
+    expect((await complete(headers, ["first", "second", ""])).status).toBe(400);
+    expect((await part(headers, 3, new Uint8Array(1))).status).toBe(200);
+    expect((await abort(headers)).status).toBe(200);
+    expect((await part(headers, 3, new Uint8Array(1))).status).toBe(409);
+    expect((await get(file)).status).toBe(404);
+    expect((await env.MAIL_BUCKET.list({ prefix: `drive/${id}/` })).objects).toHaveLength(0);
+  });
+  it("binds multipart uploads to their original details and preserves a concurrent edit", async () => {
+    await put();
+    const headers = await startUpload(2 * drivePartSize + 1, 1);
+    expect((await part({ ...headers, "X-Flare-Name": "something-else.mp4" }, 3, new Uint8Array(1))).status).toBe(409);
+    const tags = [];
+    for (const n of [1, 2, 3]) {
+      const uploaded = await part(headers, n, new Uint8Array(n === 3 ? 1 : drivePartSize));
+      tags.push((await uploaded.json<{ etag: string }>()).etag);
+    }
+    await put("new.txt", "Keep this version", 1);
+    expect((await complete(headers, tags)).status).toBe(409);
+    expect(await contents(await get(`${file}/download`))).toBe("Keep this version");
+    expect((await env.MAIL_BUCKET.list({ prefix: `drive/${id}/` })).objects).toHaveLength(1);
+  });
+  it("handles the complete 10 GiB manifest and stores sizes above 32 bits", async () => {
+    const headers = await startUpload(driveLimit);
+    const tags = Array.from({ length: driveLimit / drivePartSize }, (_, i) => `${i}`.padStart(256, "x"));
+    const finish = vi.fn(async (parts: R2UploadedPart[]) => {
+      expect(parts).toHaveLength(1280);
+      expect(parts.at(-1)).toEqual({ partNumber: 1280, etag: tags.at(-1) });
+    });
+    const bucket = {
+      resumeMultipartUpload: (key: string) => ({
+        complete: async (parts: R2UploadedPart[]) => {
+          await finish(parts);
+          return { key, size: driveLimit };
+        },
+      }),
+    } as unknown as R2Bucket;
+    const result = await worker.fetch(request(`${file}/complete`, {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(tags),
+    }), { ...testEnv(), MAIL_BUCKET: bucket });
+    expect(result.status).toBe(201);
+    expect(finish).toHaveBeenCalledOnce();
+    expect(await (await get(file)).json()).toMatchObject({ file: { size: driveLimit } });
+    await abort(headers);
+  });
+  it("handles suffix, open, invalid and stale download ranges", async () => {
+    await put();
+    expect(await contents(await range("bytes=1-"))).toBe("ello");
+    expect(await contents(await range("bytes=3-99"))).toBe("lo");
+    expect(await contents(await range("bytes=1-2", '"old"'))).toBe("Hello");
+    for (const spec of ["bytes=3-2", "bytes=5-", "bytes=-0", "bytes=1-2,4-4", "bytes=-"]) {
+      const response = await range(spec);
+      expect(response.status).toBe(416);
+      expect(response.headers.get("Content-Range")).toBe("bytes */5");
+    }
+  });
+  it("filters, renames, stars, restores and only purges from Trash", async () => {
+    await put();
+    await put("photo.png", "other", 0, `${path}/${crypto.randomUUID()}`);
+    expect(await (await get(`${path}?view=office`)).json()).toMatchObject({ files: [{ id }] });
+    expect((await patch({ version: 1, name: "Sample.txt" })).status).toBe(200);
+    expect((await patch({ version: 1, starred: true })).status).toBe(409);
+    expect((await patch({ version: 2, starred: true })).status).toBe(200);
+    expect(await (await get(`${path}?view=starred&q=sample`)).json()).toMatchObject({ files: [{ name: "Sample.txt", starred: true }] });
+    expect((await remove(3)).status).toBe(409);
+    expect((await patch({ version: 3, trashed: true })).status).toBe(200);
+    expect((await get(`${file}/download`)).status).toBe(404);
+    expect(await (await get(`${path}?view=trash`)).json()).toMatchObject({ files: [{ id, trashed: true }] });
+    expect((await patch({ version: 4, trashed: false })).status).toBe(200);
+    expect(await contents(await get(`${file}/download`))).toBe("Hello");
+    await patch({ version: 5, trashed: true });
+    expect((await remove(4)).status).toBe(409);
+    expect((await remove(6)).status).toBe(200);
+    expect((await env.MAIL_BUCKET.list({ prefix: `drive/${id}/` })).objects).toHaveLength(0);
+    expect((await get(file)).status).toBe(404);
+  });
+  it("scopes reads and mutations by verified owner, including collisions on file ID", async () => {
+    await put();
+    await env.MAIL_DB.prepare("UPDATE drive_files SET owner=? WHERE id=?").bind("other@example.com", id).run();
+    expect(await (await get(path)).json()).toEqual({ files: [], hasMore: false });
+    expect((await get(file)).status).toBe(404);
+    expect((await get(`${file}/download`)).status).toBe(404);
+    expect((await patch({ name: "private", version: 1 })).status).toBe(409);
+    expect((await put("other", "update", 1)).status).toBe(409);
+    expect((await put()).status).toBe(409);
+    expect((await env.MAIL_BUCKET.list({ prefix: `drive/${id}/` })).objects.length).toBe(1);
+  });
+  it("rejects malformed uploads, oversized files, arbitrary keys and invalid views", async () => {
+    for (const name of ["", "..", "../file", "a\\b", "bad\nname", "x".repeat(161), "safe\u202etxt"]) expect((await put(name)).status).toBe(400);
+    expect((await put("ok", "test", -1)).status).toBe(400);
+    expect((await put("big", "a".repeat(singleUploadLimit + 1))).status).toBe(413);
+    for (const input of [{ version: 1, object_key: "mail/body" }, { version: 0, name: "file" }, { version: 1, name: "../file" }, { version: 1, trashed: true, starred: false }]) {
+      expect((await patch(input)).status).toBe(400);
+    }
+    expect((await get(`${path}?view=other`)).status).toBe(400);
+    expect((await get(`${path}?offset=-1`)).status).toBe(400);
+    expect((await get(`${file}/download/more`)).status).toBe(404);
+  });
+});
+
 describe("personal calendar", () => {
   const endpoint = "/api/calendar/events";
   const eventPath = `${endpoint}/12345678-1234-4321-8000-000000000001`;
@@ -626,5 +862,252 @@ describe("outbound mail and drafts", () => {
     const drafts = await worker.fetch(request("/api/drafts"), testEnv());
     expect((await drafts.json() as { drafts: unknown[] }).drafts).toHaveLength(1);
     expect((await worker.fetch(request(`/api/drafts/${id}`, { method: "DELETE" }), testEnv())).status).toBe(200);
+  });
+});
+
+describe("private user accounts on one Worker", () => {
+  const users = "/api/admin/users";
+  const aliceLogin = "alice@example.net", bobLogin = "bob@example.net";
+  const alice = "alice@example.com", other = "other@example.org", bob = "bob@example.com", spare = "spare@example.com";
+  const runtime = () => ({ ...testEnv(), MEMBER_ADDRESSES: [alice, other, bob, spare].join(",") });
+  const get = (auth: string, path: string) => worker.fetch(request(path, {}, auth), runtime());
+  const change = (auth: string, path: string, method: string, value: unknown) =>
+    worker.fetch(request(path, asJson(method, value), auth), runtime());
+  const create = (login: string, addresses: string[]) => change(token, users, "POST", { login, addresses });
+  let a: string, b: string, aliceId: string;
+  beforeAll(async () => {
+    a = await signed(aliceLogin.toUpperCase(), { sub: "person-a" });
+    b = await signed(bobLogin, { sub: "person-b" });
+  });
+  beforeEach(async () => {
+    await env.MAIL_DB.batch([
+      env.MAIL_DB.prepare("DELETE FROM mailboxes WHERE user_id<>'owner'"),
+      env.MAIL_DB.prepare("DELETE FROM workspace_users WHERE id<>'owner'"),
+    ]);
+    const first = await create(aliceLogin, [alice, other]);
+    expect(first.status).toBe(201);
+    aliceId = (await first.json<{ id: string }>()).id;
+    expect((await create(bobLogin, [bob])).status).toBe(201);
+  });
+
+  it("binds an exact independent login to one Access subject, rechecking membership on assets and APIs", async () => {
+    const session = await (await get(a, "/api/session")).json();
+    expect(session).toMatchObject({ admin: false, owner: aliceLogin, addresses: [alice, other], workspace: `${aliceId}:1` });
+    expect(JSON.stringify(session)).not.toContain(bob);
+    expect(await (await get(token, "/api/session")).json()).toMatchObject({ admin: true, addresses: mailboxAddresses(env) });
+    for (const auth of [
+      await signed(aliceLogin, { sub: "replacement" }), await signed(bobLogin, { sub: "person-a" }),
+      await signed(env.OWNER_EMAIL, { sub: "replacement" }), await signed("uninvited@example.net", { sub: "stranger" }),
+      await signed(aliceLogin, { sub: "" }),
+    ]) {
+      expect((await get(auth, "/")).status).toBe(403);
+      expect((await get(auth, "/api/session")).status).toBe(403);
+    }
+    expect((await get(b, "/office/edit")).status).toBe(200);
+    expect((await get(b, users)).status).toBe(403);
+    expect((await change(a, users, "POST", { login: "extra@example.net", addresses: [spare] })).status).toBe(403);
+    expect((await change(b, `${users}/${aliceId}`, "PATCH", { active: false, revision: 1 })).status).toBe(403);
+    expect((await worker.fetch(request("/api/calendar/events", { headers: { "X-Flare-Workspace": "owner:1" } }, a), runtime())).status).toBe(401);
+    expect((await worker.fetch(request("/api/session", {}, a), { ...runtime(), MEMBER_ADDRESSES: bob })).status).toBe(403);
+    expect((await worker.fetch(request("/api/session", {}, a), { ...runtime(), OWNER_EMAIL: aliceLogin })).status).toBe(403);
+    expect((await worker.fetch(request("/api/session"), { ...runtime(), MEMBER_ADDRESSES: `me@example.com,${alice}` })).status).toBe(503);
+  });
+
+  it("requires the workspace on AJAX requests from pre-upgrade tabs after session bootstrap", async () => {
+    const headers = { "X-Requested-With": "XMLHttpRequest" };
+    const bootstrap = await worker.fetch(request("/api/session", { headers }, a), runtime());
+    expect(bootstrap.status).toBe(200);
+    const { workspace } = await bootstrap.json<{ workspace: string }>();
+    const options = { ...asJson("PUT", { ...payload, from: alice }), headers: { ...headers, "Content-Type": "application/json" } };
+    expect((await worker.fetch(request("/api/drafts/legacy-tab", options, a), runtime())).status).toBe(401);
+    expect((await worker.fetch(request("/api/messages", { headers }, a), runtime())).status).toBe(401);
+    expect((await worker.fetch(request("/api/messages", { headers: { ...headers, "X-Flare-Workspace": workspace } }, a), runtime())).status).toBe(200);
+    expect(await env.MAIL_DB.prepare("SELECT COUNT(*) AS n FROM drafts").first("n")).toBe(0);
+  });
+
+  it("reserves logins and aliases transactionally and keeps the owner and forbidden addresses out of the pool", async () => {
+    for (const login of [env.OWNER_EMAIL, env.FORWARD_TO, bob, "alias@example.org", "*@example.net"]) {
+      expect((await create(login, [spare])).status).toBe(400);
+    }
+    for (const list of [[], [spare, spare.toUpperCase()], ["me@example.com"], ["unlisted@example.com"]]) {
+      expect((await create("third@example.net", list)).status).toBe(400);
+    }
+    expect((await create(aliceLogin.toUpperCase(), [spare])).status).toBe(409);
+    expect((await create("third@example.net", [spare, alice])).status).toBe(409);
+    const directory = await (await get(token, users)).json<{ available: string[]; users: unknown[] }>();
+    expect(directory.available).toEqual([spare]);
+    expect(directory.users).toHaveLength(2);
+    const attempts = await Promise.all(["third@example.net", "fourth@example.net"].map((login) => create(login, [spare])));
+    expect(attempts.map((response) => response.status).sort()).toEqual([201, 409]);
+    expect(await env.MAIL_DB.prepare("SELECT COUNT(*) AS n FROM workspace_users").first("n")).toBe(4);
+    expect((await change(token, `${users}/owner`, "PATCH", { active: false, revision: 1 })).status).toBe(404);
+  });
+
+  it("routes identical MIME by envelope recipient and isolates FTS, counts, attachments, details and bulk edits", async () => {
+    const mime = createMimeMessage();
+    mime.setSender("writer@example.net");
+    mime.setTo("me@example.com");
+    mime.setSubject("Private blueberry");
+    mime.addMessage({ contentType: "text/plain", data: "Confidential body" });
+    mime.addAttachment({ filename: "test.txt", contentType: "text/plain", encoding: "base64", data: btoa("proof") });
+    const raw = mime.asRaw();
+    const incoming = [inbound(alice.toUpperCase(), raw), inbound(bob, raw), inbound("me@example.com", raw)];
+    for (const message of incoming) await receiveEmail(message, runtime());
+    const [aId, bId, ownerId] = queued.map((job) => job.id);
+    expect(new Set([aId, bId, ownerId]).size).toBe(3);
+    expect(incoming[0].forward).not.toHaveBeenCalled();
+    expect(incoming[1].forward).not.toHaveBeenCalled();
+    expect(incoming[2].forward).toHaveBeenCalledWith(env.FORWARD_TO);
+    for (const job of queued) await ingestEmail(job.id, runtime());
+    for (const [auth, id] of [[a, aId], [b, bId], [token, ownerId]]) {
+      for (const query of ["", "?folder=all&q=blue&domain=example.com", "?unread=1&attachments=1"]) {
+        expect(await (await get(auth, `/api/messages${query}`)).json()).toMatchObject({ messages: [{ id }], hasMore: false });
+      }
+      expect(await (await get(auth, "/api/stats")).json()).toEqual({ drafts: 0, folders: [{ folder: "inbox", total: 1, unread: 1 }] });
+      expect((await get(auth, `/api/messages/${id}/attachments/${id}-0`)).status).toBe(200);
+      for (const foreign of [aId, bId, ownerId].filter((value) => value !== id)) {
+        const path = `/api/messages/${foreign}`;
+        for (const suffix of ["", "/raw", `/attachments/${foreign}-0`, `/inline/${foreign}-0`]) {
+          expect((await get(auth, path + suffix)).status).toBe(404);
+        }
+        expect((await change(auth, path + "/open", "POST", {})).status).toBe(404);
+        expect((await change(auth, path, "PATCH", { unread: false })).status).toBe(404);
+        expect((await change(auth, "/api/messages/bulk", "POST", { ids: [id, foreign], changes: { folder: "trash" } })).status).toBe(404);
+      }
+    }
+    for (const path of ["/api/stats", "/api/messages", "/api/drafts"]) {
+      expect((await get(b, `${path}?mailbox=${alice}`)).status).toBe(400);
+      expect((await get(b, `${path}?domain=example.org`)).status).toBe(400);
+    }
+    expect(await env.MAIL_DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE folder='inbox' AND unread=1").first("n")).toBe(3);
+    await change(a, `/api/messages/${aId}`, "PATCH", { unread: false, folder: "archive" });
+    expect(await (await get(b, "/api/stats")).json()).toMatchObject({ folders: [{ folder: "inbox", total: 1, unread: 1 }] });
+  });
+
+  it("never uses the owner's forward for unassigned mail or a member storage failure", async () => {
+    const unassigned = inbound(spare);
+    await receiveEmail(unassigned, runtime());
+    expect(unassigned.setReject).toHaveBeenCalledOnce();
+    expect(unassigned.forward).not.toHaveBeenCalled();
+    const message = inbound(alice);
+    const broken = { ...runtime(), MAIL_BUCKET: { put: async () => { throw new Error("Offline"); } } as unknown as R2Bucket };
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try { await expect(receiveEmail(message, broken)).rejects.toThrow("Offline"); }
+    finally { log.mockRestore(); }
+    expect(message.forward).not.toHaveBeenCalled();
+    expect(queued).toHaveLength(0);
+  });
+
+  it("keeps matching draft IDs, sender permissions, rate limits and send retries independent", async () => {
+    const id = "shared-draft-01", path = `/api/drafts/${id}`;
+    const key = "same-client-send-key";
+    const submit = (auth: string, from: string, sendKey = key) => worker.fetch(
+      sendRequest(sendKey, { from, draftId: id }, true, auth), { ...runtime(), DAILY_SEND_LIMIT: "1" });
+    for (const [auth, from] of [[a, alice], [b, bob], [token, "me@example.com"]]) {
+      expect((await change(auth, path, "PUT", { ...payload, from, text: from })).status).toBe(200);
+      expect(await (await get(auth, "/api/drafts")).json()).toMatchObject({ drafts: [{ id, from, text: from }] });
+      expect(await (await get(auth, "/api/stats")).json()).toMatchObject({ drafts: 1 });
+    }
+    for (const [auth, from] of [[a, bob], [b, alice], [token, alice], [a, "me@example.com"]]) {
+      expect((await change(auth, path, "PUT", { ...payload, from })).status).toBe(403);
+      expect((await submit(auth, from)).status).toBe(403);
+    }
+    expect((await submit(a, other)).status).toBe(202);
+    expect(await (await get(a, "/api/drafts")).json()).toMatchObject({ drafts: [] });
+    expect(await (await get(b, "/api/drafts")).json()).toMatchObject({ drafts: [{ text: bob }] });
+    await change(a, path, "DELETE", {});
+    expect(await (await get(token, "/api/drafts")).json()).toMatchObject({ drafts: [{ text: "me@example.com" }] });
+    expect((await submit(b, bob)).status).toBe(202);
+    expect((await submit(token, "me@example.com")).status).toBe(202);
+    expect((await submit(a, alice, "different-send-key-2")).status).toBe(429);
+    expect(await (await submit(b, bob)).json()).toMatchObject({ duplicate: true, id: queued[1].id });
+    expect(new Set(queued.map((job) => job.id)).size).toBe(3);
+    for (const job of queued) await sendQueued(job.id, runtime());
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ from: other }));
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ from: bob }));
+  });
+
+  it("applies only the recipient's spam rules and allows identical patterns for other users", async () => {
+    const path = "/api/spam/rules";
+    const rule = { field: "sender", operator: "equals", pattern: "sender@example.net", action: "reject" };
+    const response = await change(a, path, "POST", rule);
+    const id = (await response.json<{ rule: { id: string } }>()).rule.id;
+    expect(await (await get(b, path)).json()).toEqual({ rules: [] });
+    expect((await change(b, path, "POST", { ...rule, action: "spam" })).status).toBe(201);
+    expect((await change(b, `${path}/${id}`, "PATCH", { enabled: false })).status).toBe(404);
+    expect((await change(token, `${path}/${id}`, "DELETE", {})).status).toBe(404);
+    const reject = inbound(other);
+    await receiveEmail(reject, runtime());
+    expect(reject.setReject).toHaveBeenCalledOnce();
+    await receiveEmail(inbound(bob), runtime());
+    await receiveEmail(inbound(), runtime());
+    expect(await (await get(b, "/api/stats")).json()).toMatchObject({ folders: [{ folder: "spam", total: 1 }] });
+    expect(await (await get(token, "/api/stats")).json()).toMatchObject({ folders: [{ folder: "inbox", total: 1 }] });
+  });
+
+  it("blocks suspended users and stops queued sends even after reactivation or a sender configuration change", async () => {
+    const submit = (key: string) => worker.fetch(sendRequest(key, { from: alice }, false, a), runtime());
+    const patch = (active: boolean, revision: number) => change(token, `${users}/${aliceId}`, "PATCH", { active, revision });
+    expect((await submit("before-suspension")).status).toBe(202);
+    expect((await patch(false, 1)).status).toBe(200);
+    expect((await patch(true, 1)).status).toBe(409);
+    for (const path of ["/", "/api/session", "/api/messages", "/api/drive/files"]) expect((await get(a, path)).status).toBe(403);
+    expect((await submit("during-suspension")).status).toBe(403);
+    const message = inbound(alice);
+    await receiveEmail(message, runtime());
+    expect(message.setReject).toHaveBeenCalledOnce();
+    expect(message.forward).not.toHaveBeenCalled();
+    expect((await create("other@example.net", [alice])).status).toBe(409);
+    expect((await patch(true, 2)).status).toBe(200);
+    await sendQueued(queued[0].id, runtime());
+    expect((await submit("after-suspension-1")).status).toBe(202);
+    await sendQueued(queued[1].id, { ...runtime(), MEMBER_ADDRESSES: bob });
+    expect(send).not.toHaveBeenCalled();
+    expect(await env.MAIL_DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE error_code='SENDER_DISABLED'").first("n")).toBe(2);
+    expect((await submit("after-suspension-2")).status).toBe(202);
+    await sendQueued(queued[2].id, runtime());
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it("scopes timed meetings, all-day events, retries, edits and deletes even when event IDs coincide", async () => {
+    const endpoint = "/api/calendar/events", path = `${endpoint}/${crypto.randomUUID()}`;
+    const range = `${endpoint}?from=2027-01-01&to=2027-01-31`;
+    const event = { title: "Alice meeting", notes: "Private", location: "https://demo.orange.cloudflare.dev/private",
+      start: "2027-01-01T10:00:00.000Z", end: "2027-01-01T11:00:00.000Z", allDay: false, version: 0 };
+    expect((await change(a, path, "PUT", event)).status).toBe(201);
+    expect((await change(b, path, "PUT", { ...event, version: 1 })).status).toBe(409);
+    expect((await change(b, path, "DELETE", { version: 1 })).status).toBe(409);
+    expect(await (await get(b, range)).json()).toMatchObject({ events: [] });
+    const day = { ...event, title: "Bob day", location: "", allDay: true, start: "2027-01-01", end: "2027-01-02" };
+    expect((await change(b, path, "PUT", day)).status).toBe(201);
+    expect((await change(b, path, "PUT", day)).status).toBe(200);
+    expect(await (await get(token, range)).json()).toMatchObject({ events: [] });
+    expect(await (await get(a, range)).json()).toMatchObject({ events: [{ title: event.title }] });
+    expect(await (await get(b, range)).json()).toMatchObject({ events: [{ title: day.title }] });
+    await change(b, path, "DELETE", { version: 1 });
+    expect(await (await get(a, range)).json()).toMatchObject({ events: [{ title: event.title }] });
+  });
+
+  it("isolates Drive and Office downloads, search, trash and writes across real account IDs", async () => {
+    const endpoint = "/api/drive/files", path = `${endpoint}/${crypto.randomUUID()}`;
+    const put = (auth: string, version: number) => worker.fetch(request(path, {
+      method: "PUT", body: "Private notes", headers: {
+        "Content-Type": "application/octet-stream", "X-Flare-Name": "Notes.txt", "X-Flare-Version": `${version}`,
+      },
+    }, auth), runtime());
+    expect((await put(a, 0)).status).toBe(201);
+    for (const auth of [token, b]) {
+      expect(await (await get(auth, `${endpoint}?q=notes&view=office`)).json()).toMatchObject({ files: [] });
+      expect((await get(auth, path)).status).toBe(404);
+      expect((await get(auth, `${path}/download?version=1`)).status).toBe(404);
+      expect((await put(auth, 1)).status).toBe(409);
+      expect((await change(auth, path, "PATCH", { version: 1, trashed: true })).status).toBe(409);
+    }
+    expect(new TextDecoder().decode(await (await get(a, `${path}/download`)).arrayBuffer())).toBe("Private notes");
+    expect((await change(a, path, "PATCH", { version: 1, trashed: true })).status).toBe(200);
+    expect((await change(b, path, "DELETE", { version: 2 })).status).toBe(409);
+    expect(await (await get(b, `${endpoint}?view=trash`)).json()).toMatchObject({ files: [] });
+    expect(await (await get(a, `${endpoint}?view=trash`)).json()).toMatchObject({ files: [{ name: "Notes.txt" }] });
   });
 });

@@ -15,7 +15,7 @@ it("upgrades an existing mailbox and backfills each address without changing mai
     message.bind("message-4", "support@example.com", "inbox", 1),
   ]);
   await applyD1Migrations(db, migrations);
-  expect((await db.prepare("SELECT * FROM mail_counts ORDER BY mailbox,folder").all()).results).toEqual([
+  expect((await db.prepare("SELECT mailbox,folder,total,unread FROM mail_counts WHERE user_id='owner' ORDER BY mailbox,folder").all()).results).toEqual([
     { mailbox: "me@example.com", folder: "archive", total: 1, unread: 0 },
     { mailbox: "me@example.com", folder: "inbox", total: 2, unread: 1 },
     { mailbox: "support@example.com", folder: "inbox", total: 1, unread: 1 },

@@ -2,12 +2,13 @@ import { archiveOutbound, enforceSendLimit } from "../outbound";
 import { base64 } from "../encoding";
 import { hash } from "../crypto";
 import { HttpError, json, readLimited } from "../security";
-import type { Env, OutboundAttachment } from "../types";
+import type { Account, Env, OutboundAttachment } from "../types";
+import { OWNER } from "../accounts";
 import { MAX_ATTACHMENTS, MAX_REQUEST } from "../constants";
 import { safeFilename } from "../encoding";
 import { validateSend } from "../validation";
 
-export async function submitMessage(request: Request, env: Env, owner: string) {
+export async function submitMessage(request: Request, env: Env, account: Account) {
   if (env.SENDING_ENABLED !== "true") {
     throw new HttpError(409, "Sending is locked until Email Sending onboarding and permitted use are confirmed.");
   }
@@ -35,29 +36,33 @@ export async function submitMessage(request: Request, env: Env, owner: string) {
   } catch {
     throw new HttpError(400, "Invalid message.");
   }
-  const payload = validateSend(input, env);
+  const payload = validateSend(input, account.addresses);
   const attachments = await parseAttachments(form);
   const payloadHash = await hash(JSON.stringify({ payload, attachments }));
-  const id = await hash(`${owner}:${sendKey}`);
+  // Legacy owner keys and rate buckets remain valid across the upgrade.
+  // The client key alphabet excludes the namespace separator.
+  const storedKey = account.id === OWNER ? sendKey : `${account.id}:${sendKey}`;
+  const id = await hash(account.id === OWNER ? `${account.login}:${sendKey}` : `outbound:${storedKey}`);
 
   const claim = await env.MAIL_DB.prepare(
     `INSERT OR IGNORE INTO messages
      (id,mailbox,direction,folder,status,from_address,to_json,cc_json,bcc_json,subject,snippet,
-      search_text,received_at,unread,size,send_key,payload_hash,in_reply_to,references_header)
-     VALUES (?,?,'outbound','sent','preparing',?,?,?,?,?,?,?,?,0,?,?,?,?,?) RETURNING id`,
+      search_text,received_at,unread,size,send_key,payload_hash,in_reply_to,references_header,user_id,user_revision)
+     SELECT ?,?,'outbound','sent','preparing',?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?
+     WHERE NOT EXISTS (SELECT 1 FROM retired_sends WHERE id=?) RETURNING id`,
   ).bind(id, payload.from, payload.from, JSON.stringify(payload.to), JSON.stringify(payload.cc),
     JSON.stringify(payload.bcc), payload.subject, payload.text.replace(/\s+/g, " ").slice(0, 200),
-    payload.text, Date.now(), bytes.byteLength, sendKey, payloadHash,
-    payload.inReplyTo || "", payload.references || "").first();
+    payload.text, Date.now(), bytes.byteLength, storedKey, payloadHash,
+    payload.inReplyTo || "", payload.references || "", account.id, account.revision, id).first();
 
-  if (!claim) return duplicateSend(sendKey, payloadHash, env);
+  if (!claim) return duplicateSend(storedKey, payloadHash, env, account.id);
 
   try {
-    await enforceSendLimit(env, owner);
-    await archiveOutbound(id, payload, attachments, env);
+    await enforceSendLimit(env, account.id === OWNER ? account.login : account.id);
+    await archiveOutbound(id, payload, attachments, env, account.id);
   } catch (error) {
-    await env.MAIL_DB.prepare("UPDATE messages SET status='send_failed',error_code='PREPARATION_FAILED' WHERE id=?")
-      .bind(id).run();
+    await env.MAIL_DB.prepare("UPDATE messages SET status='send_failed',error_code='PREPARATION_FAILED' WHERE user_id=? AND id=?")
+      .bind(account.id, id).run();
     throw error;
   }
   await env.MAIL_QUEUE.send({ kind: "send", id });
@@ -84,9 +89,9 @@ async function parseAttachments(form: FormData): Promise<OutboundAttachment[]> {
   return attachments;
 }
 
-async function duplicateSend(sendKey: string, payloadHash: string, env: Env) {
-  const existing = await env.MAIL_DB.prepare("SELECT id,status,payload_hash FROM messages WHERE send_key=?")
-    .bind(sendKey).first<{ id: string; status: string; payload_hash: string }>();
+async function duplicateSend(sendKey: string, payloadHash: string, env: Env, userId: string) {
+  const existing = await env.MAIL_DB.prepare("SELECT id,status,payload_hash FROM messages WHERE user_id=? AND send_key=?")
+    .bind(userId, sendKey).first<{ id: string; status: string; payload_hash: string }>();
   if (!existing || existing.payload_hash !== payloadHash) {
     throw new HttpError(409, "This send key belongs to a different message.");
   }

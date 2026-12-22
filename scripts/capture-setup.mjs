@@ -1,9 +1,10 @@
-import { chromium } from "@playwright/test";
+import { chromium, expect } from "@playwright/test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { createSetupServer } from "../installer/server.mjs";
 import { projectRoot } from "../installer/paths.mjs";
+import { inspectPublicFile, inspectText } from "./scan-public.mjs";
 
 // This is a documentation fixture, not a Cloudflare client. Control-plane
 // writes and CLI commands fail even if a screenshot step clicks the wrong button.
@@ -27,22 +28,31 @@ const auth = {
   clear() { this.mode = ""; },
 };
 
-const suppliedHome = process.env.EMAILFLARE_CAPTURE_HOME;
-const home = suppliedHome ? resolve(suppliedHome) : await mkdtemp(join(tmpdir(), "emailflare-docs-"));
+const home = await mkdtemp(join(tmpdir(), "emailflare-docs-"));
 const destination = join(projectRoot, "docs/screenshots");
-await mkdir(home, { recursive: true, mode: 0o700 });
 await mkdir(destination, { recursive: true });
-const app = await createSetupServer({ port: 0, home, auth, api, command: noCommand });
+const app = await createSetupServer({ port: 0, home, auth, api, command: noCommand, fetcher: noCommand });
 let browser;
 try {
   browser = await chromium.launch(process.platform === "win32" ? { channel: "msedge" } : {});
-  const context = await browser.newContext({ viewport: { width: 1120, height: 900 }, deviceScaleFactor: 1, locale: "en-US" });
-  await context.route("**/*", (route) => new URL(route.request().url()).origin === app.origin ? route.continue() : route.abort());
-  const page = await context.newPage();
+  const context = await browser.newContext({ viewport: { width: 1120, height: 900 }, deviceScaleFactor: 1, locale: "en-US", serviceWorkers: "block" });
   const errors = [];
+  await context.route("**/*", (route) => {
+    if (new URL(route.request().url()).origin === app.origin) return route.continue();
+    errors.push("A non-local browser request was blocked.");
+    return route.abort();
+  });
+  const page = await context.newPage();
   page.on("pageerror", (error) => errors.push(error.message));
   const screenshot = async (target, name) => {
-    await target.screenshot({ path: join(destination, name), animations: "disabled", scale: "css" });
+    await expect(page.locator("#token")).toHaveValue("");
+    await expect(page.locator("#error")).toBeHidden();
+    await target.locator("h2").click();
+    await page.mouse.move(0, 0);
+    const text = await target.evaluate((el) => [el.innerText, ...Array.from(el.querySelectorAll("input,textarea"), (field) => field.value)].join("\n"));
+    expect(inspectText(text)).toEqual([]);
+    const bytes = await target.screenshot({ path: join(destination, name), animations: "disabled", scale: "css", caret: "hide" });
+    expect(inspectPublicFile(`docs/screenshots/${name}`, bytes)).toEqual([]);
   };
 
   await page.goto(app.launchURL);
@@ -59,6 +69,7 @@ try {
   await page.locator("#hostname").fill("inbox.example.com");
   await page.locator("#ownerEmail").fill("owner@example.net");
   await page.locator("#addresses").fill("me@example.com\ntest@example.com");
+  await page.locator("#memberAddresses").fill("jordan@example.com, maya@example.com, design@example.com");
   await page.locator("#forwardTo").fill("owner@example.net");
   await page.locator("#teamDomain").fill("https://example-team.cloudflareaccess.com");
   await page.locator("#audience").fill("exampleaudiencetag123456789");
@@ -80,5 +91,5 @@ try {
   await browser?.close();
   auth.clear();
   await new Promise((resolve) => app.server.close(resolve));
-  if (!suppliedHome) await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

@@ -6,7 +6,7 @@ export const publicEntries = [
   "src", "worker", "shared", "migrations", "public", "test", "scripts", "installer", "docs", ".github", ".githooks",
   "index.html", "package.json", "package-lock.json", "tsconfig.json", "vite.config.ts",
   "vitest.config.ts", "playwright.config.ts", "wrangler.example.jsonc",
-  ".gitignore", ".gitattributes", "README.md", "SECURITY.md", "TODO.md", "CONTRIBUTING.md", "LICENSE", "NOTICE",
+  ".gitignore", ".gitattributes", "README.md", "SECURITY.md", "CONTRIBUTING.md", "LICENSE", "NOTICE",
 ];
 export async function publicFiles(root) {
   const result = [];

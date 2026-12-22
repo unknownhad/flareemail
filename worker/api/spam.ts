@@ -24,8 +24,8 @@ export async function handleSpam(request: Request, env: Env, owner: string): Pro
   const { method } = request;
   if (pathname === "/api/spam/rules" && method === "GET") {
     const { results } = await env.MAIL_DB.prepare(
-      "SELECT id,field,operator,pattern,action,enabled,created_at FROM spam_rules ORDER BY created_at DESC,id DESC",
-    ).all<SpamRuleRow>();
+      "SELECT id,field,operator,pattern,action,enabled,created_at FROM spam_rules WHERE user_id=? ORDER BY created_at DESC,id DESC",
+    ).bind(owner).all<SpamRuleRow>();
     return json({ rules: results.map((row) => publicSpamRule(toSpamRule(row))) });
   }
 
@@ -35,9 +35,9 @@ export async function handleSpam(request: Request, env: Env, owner: string): Pro
     const createdAt = Date.now();
     try {
       await env.MAIL_DB.prepare(
-        `INSERT INTO spam_rules(id,field,operator,pattern,action,enabled,created_at)
-         VALUES (?,?,?,?,?,?,?)`,
-      ).bind(id, input.field, input.operator, input.pattern, input.action, 1, createdAt).run();
+        `INSERT INTO spam_rules(id,field,operator,pattern,action,enabled,created_at,user_id)
+         VALUES (?,?,?,?,?,?,?,?)`,
+      ).bind(id, input.field, input.operator, input.pattern, input.action, 1, createdAt, owner).run();
     } catch (error) {
       if (String(error).toLowerCase().includes("unique")) {
         throw new HttpError(409, "That spam rule already exists.");
@@ -54,12 +54,14 @@ export async function handleSpam(request: Request, env: Env, owner: string): Pro
   if (method === "PATCH") {
     const patch = await readJson<Record<string, unknown>>(request, 1024);
     if (typeof patch.enabled !== "boolean") throw new HttpError(400, "Enabled must be a boolean.");
-    await env.MAIL_DB.prepare("UPDATE spam_rules SET enabled=? WHERE id=?")
-      .bind(patch.enabled ? 1 : 0, id).run();
+    const result = await env.MAIL_DB.prepare("UPDATE spam_rules SET enabled=? WHERE user_id=? AND id=?")
+      .bind(patch.enabled ? 1 : 0, owner, id).run();
+    if (!result.meta.changes) throw new HttpError(404, "Rule not found.");
     return json({ ok: true });
   }
   if (method === "DELETE") {
-    await env.MAIL_DB.prepare("DELETE FROM spam_rules WHERE id=?").bind(id).run();
+    const result = await env.MAIL_DB.prepare("DELETE FROM spam_rules WHERE user_id=? AND id=?").bind(owner, id).run();
+    if (!result.meta.changes) throw new HttpError(404, "Rule not found.");
     return json({ ok: true });
   }
   throw new HttpError(404, "Not found.");

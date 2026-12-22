@@ -52,11 +52,20 @@ export function eventTime(event: CalendarEvent) {
   return first === end ? times : `${short(first)}, ${clockLabel(event.start)} – ${short(end)}, ${clockLabel(event.end)}`;
 }
 
+// A clock time can occur twice. Retain the original instant when moving
+// an event or editing its details, even when the UTC offset changes.
+export function localDate(day: string, time: string, existing?: string) {
+  if (existing) {
+    const date = new Date(existing);
+    if (localDay(date) === day && localTime(date) === time) return date;
+  }
+  return new Date(`${day}T${time}`);
+}
+
 export function localInstant(day: string, time: string, existing?: string) {
-  const matches = (date: Date) => localDay(date) === day && localTime(date) === time;
-  // Preserve the exact side of a fall-back transition when editing just the title.
-  if (existing && matches(new Date(existing))) return existing;
-  const date = new Date(`${day}T${time}`);
-  if (!isDay(day) || !matches(date)) throw new Error("This time does not exist in your time zone. Choose a different time.");
+  const date = localDate(day, time, existing);
+  if (!isDay(day) || localDay(date) !== day || localTime(date) !== time) {
+    throw new Error("This time does not exist in your time zone. Choose a different time.");
+  }
   return date.toISOString();
 }

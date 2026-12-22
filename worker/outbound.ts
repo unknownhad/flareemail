@@ -2,6 +2,7 @@ import { createMimeMessage } from "mimetext";
 import type { Env, MessageRow, OutboundAttachment, OutboundMessage, SendPayload } from "./types";
 import { HttpError } from "./security";
 import { safeCode } from "./validation";
+import { OWNER, addressPools } from "./accounts";
 
 export async function enforceSendLimit(env: Env, owner: string) {
   const now = Date.now();
@@ -19,7 +20,7 @@ export async function enforceSendLimit(env: Env, owner: string) {
 }
 
 export async function archiveOutbound(
-  id: string, payload: SendPayload, attachments: OutboundAttachment[], env: Env,
+  id: string, payload: SendPayload, attachments: OutboundAttachment[], env: Env, userId: string,
 ) {
   const mime = createMimeMessage();
   mime.setSender(payload.from);
@@ -66,16 +67,18 @@ export async function archiveOutbound(
   await env.MAIL_DB.batch([
     ...statements,
     env.MAIL_DB.prepare(
-      "UPDATE messages SET raw_key=?,content_key=?,payload_key=?,attachment_count=?,status='queued' WHERE id=?",
-    ).bind(rawKey, contentKey, payloadKey, attachments.length, id),
-    ...(payload.draftId ? [env.MAIL_DB.prepare("DELETE FROM drafts WHERE id=?").bind(payload.draftId)] : []),
+      "UPDATE messages SET raw_key=?,content_key=?,payload_key=?,attachment_count=?,status='queued' WHERE id=? AND user_id=?",
+    ).bind(rawKey, contentKey, payloadKey, attachments.length, id, userId),
+    ...(payload.draftId ? [env.MAIL_DB.prepare("DELETE FROM drafts WHERE user_id=? AND id=?").bind(userId, payload.draftId)] : []),
   ]);
 }
 
 export async function sendQueued(id: string, env: Env) {
+  // Finish the retriable R2 read before claiming delivery. Once 'sending'
+  // is recorded, a retry cannot tell whether the provider received the mail.
   const row = await env.MAIL_DB.prepare(
-    "UPDATE messages SET status='sending' WHERE id=? AND direction='outbound' AND status='queued' RETURNING *",
-  ).bind(id).first<MessageRow>();
+    "SELECT user_id,mailbox,payload_key FROM messages WHERE id=? AND direction='outbound' AND status='queued'",
+  ).bind(id).first<Pick<MessageRow, "user_id" | "mailbox" | "payload_key">>();
   if (!row) {
     // Never automatically repeat a send after a crash or ambiguous provider response.
     await env.MAIL_DB.prepare(
@@ -84,17 +87,33 @@ export async function sendQueued(id: string, env: Env) {
     return;
   }
   if (env.SENDING_ENABLED !== "true") {
-    await env.MAIL_DB.prepare("UPDATE messages SET status='send_failed',error_code='SENDING_DISABLED' WHERE id=?")
+    await env.MAIL_DB.prepare("UPDATE messages SET status='send_failed',error_code='SENDING_DISABLED' WHERE id=? AND status='queued'")
       .bind(id).run();
     return;
   }
-  const stored = row.payload_key && await env.MAIL_BUCKET.get(row.payload_key);
+  const stored = row.payload_key === `messages/${id}/outbound.json` && await env.MAIL_BUCKET.get(row.payload_key);
   if (!stored) {
-    await env.MAIL_DB.prepare("UPDATE messages SET status='send_failed',error_code='PAYLOAD_MISSING' WHERE id=?")
+    await env.MAIL_DB.prepare("UPDATE messages SET status='send_failed',error_code='PAYLOAD_MISSING' WHERE id=? AND status='queued'")
       .bind(id).run();
     return;
   }
   const payload = await stored.json<OutboundMessage>();
+  const pools = addressPools(env);
+  const allowed = row.user_id === OWNER ? pools.owner : pools.members;
+  // Authorize in the atomic claim, after R2 I/O. Suspension invalidates
+  // queued deliveries even if the member is reactivated before a retry.
+  const claim = payload.from === row.mailbox && allowed.includes(row.mailbox) && await env.MAIL_DB.prepare(
+    `UPDATE messages SET status='sending'
+     WHERE id=? AND user_id=? AND mailbox=? AND direction='outbound' AND status='queued'
+       AND EXISTS (SELECT 1 FROM mailboxes m JOIN workspace_users u ON m.user_id=u.id
+         WHERE m.address=messages.mailbox AND u.id=messages.user_id
+           AND u.active=1 AND u.revision=messages.user_revision) RETURNING id`,
+  ).bind(id, row.user_id, row.mailbox).first();
+  if (!claim) {
+    await env.MAIL_DB.prepare(`UPDATE messages SET status='send_failed',error_code='SENDER_DISABLED'
+      WHERE id=? AND user_id=? AND status='queued'`).bind(id, row.user_id).run();
+    return;
+  }
   let result: { messageId: string };
   try {
     result = await env.EMAIL.send(payload);

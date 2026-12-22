@@ -1,25 +1,36 @@
 import { downloadHeaders, HttpError, json, readJson } from "../security";
-import type { Env } from "../types";
+import type { Account, Env } from "../types";
 import { searchQuery, validId } from "../validation";
-import { FOLDERS, SUMMARY_COLUMNS, mailboxFilter, messageRow, summary } from "./common";
+import { FOLDERS, SUMMARY_COLUMNS, mailboxFilter, messageRow, pageOffset, summary } from "./common";
 import { inlineImage } from "./inline-images";
 
-export async function handleMessages(request: Request, env: Env): Promise<Response | undefined> {
+export async function handleMessages(request: Request, env: Env, account: Account): Promise<Response | undefined> {
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method;
 
   if (path === "/api/messages" && method === "GET") {
-    return listMessages(url, env);
+    return listMessages(url, env, account);
   }
   if (path === "/api/messages/bulk" && method === "POST") {
-    return patchMessages(request, env);
+    return patchMessages(request, env, account.id);
   }
 
   const match = path.match(/^\/api\/messages\/([a-zA-Z0-9-]+)(?:\/(raw|open|(?:attachments|inline)\/([a-zA-Z0-9-]+)))?$/);
   if (!match) return undefined;
 
-  const row = await messageRow(match[1], env);
+  if (!match[2] && method === "PATCH") {
+    const id = validId(match[1]);
+    const { columns, params } = messageChanges(await readJson<unknown>(request, 1024));
+    // A concurrent purge may have won. Confirm the restore only if this
+    // account's row was still present when the update committed.
+    const changed = await env.MAIL_DB.prepare(`UPDATE messages SET ${columns.join(",")} WHERE user_id=? AND id=? RETURNING id`)
+      .bind(...params, account.id, id).first();
+    if (!changed) throw new HttpError(404, "Message not found.");
+    return json({ ok: true });
+  }
+
+  const row = await messageRow(match[1], env, account.id);
   if (match[2] === "raw" && method === "GET") {
     const object = row.raw_key && await env.MAIL_BUCKET.get(row.raw_key);
     if (!object) throw new HttpError(404, "Message archive not available yet.");
@@ -40,11 +51,15 @@ export async function handleMessages(request: Request, env: Env): Promise<Respon
   const opening = match[2] === "open" && method === "POST";
   if ((!match[2] && method === "GET") || opening) {
     const content = row.content_key && await env.MAIL_BUCKET.get(row.content_key);
+    // A pending message can have no body yet. An indexed body that went
+    // missing is a read failure: keep the unread flag and allow a retry.
+    if (row.content_key && !content) throw new HttpError(503, "Message content unavailable. Please try again.");
     const body = content ? await content.json() : { text: "", html: "" };
     const { results: attachments } = await env.MAIL_DB.prepare(
       "SELECT id,filename,content_type,size,content_id FROM attachments WHERE message_id=? ORDER BY id",
     ).bind(row.id).all();
-    const { raw_key, content_key, payload_key, unsubscribe_json, ...metadata } = row;
+    const { raw_key, content_key, payload_key, unsubscribe_json, user_id, user_revision,
+      send_key, payload_hash, delivery_key, ...metadata } = row;
     let unsubscribeLinks: unknown[] = [];
     try {
       const parsed = JSON.parse(String(unsubscribe_json || "[]"));
@@ -55,7 +70,8 @@ export async function handleMessages(request: Request, env: Env): Promise<Respon
     // GET remains read-only. The explicit open action passes the Worker's
     // same-origin mutation checks and persists read state before responding.
     if (opening && row.unread) {
-      await env.MAIL_DB.prepare("UPDATE messages SET unread=0 WHERE id=? AND unread=1").bind(row.id).run();
+      await env.MAIL_DB.prepare("UPDATE messages SET unread=0 WHERE user_id=? AND id=? AND unread=1")
+        .bind(account.id, row.id).run();
       metadata.unread = 0;
     }
     return json({
@@ -67,14 +83,10 @@ export async function handleMessages(request: Request, env: Env): Promise<Respon
     });
   }
 
-  if (!match[2] && method === "PATCH") {
-    return patchMessage(request, row, env);
-  }
-
   return undefined;
 }
 
-async function listMessages(url: URL, env: Env) {
+async function listMessages(url: URL, env: Env, account: Account) {
   const folder = url.searchParams.get("folder") || "inbox";
   if (![...FOLDERS, "starred", "all"].includes(folder)) throw new HttpError(400, "Invalid folder.");
 
@@ -87,7 +99,7 @@ async function listMessages(url: URL, env: Env) {
     params.push(folder);
   }
 
-  const scope = mailboxFilter(url, env);
+  const scope = mailboxFilter(url, account);
   where.push(...scope.where);
   params.push(...scope.params);
   if (url.searchParams.get("unread") === "1") where.push("unread=1");
@@ -99,22 +111,11 @@ async function listMessages(url: URL, env: Env) {
     params.push(query);
   }
 
-  const offset = Number(url.searchParams.get("offset") || 0);
-  if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1000000) {
-    throw new HttpError(400, "Invalid offset.");
-  }
-
   const { results } = await env.MAIL_DB.prepare(
     `SELECT ${SUMMARY_COLUMNS} FROM messages WHERE ${where.join(" AND ")}
-     ORDER BY received_at DESC,id DESC LIMIT 51 OFFSET ?`,
-  ).bind(...params, offset).all();
+      ORDER BY received_at DESC,id DESC LIMIT 51 OFFSET ?`,
+  ).bind(...params, pageOffset(url)).all();
   return json({ messages: results.slice(0, 50).map(summary), hasMore: results.length > 50 });
-}
-
-async function patchMessage(request: Request, row: { id: string }, env: Env) {
-  const { columns, params } = messageChanges(await readJson<unknown>(request, 1024));
-  await env.MAIL_DB.prepare(`UPDATE messages SET ${columns.join(",")} WHERE id=?`).bind(...params, row.id).run();
-  return json({ ok: true });
 }
 
 function messageChanges(input: unknown) {
@@ -143,7 +144,7 @@ function messageChanges(input: unknown) {
   return { columns, params };
 }
 
-async function patchMessages(request: Request, env: Env) {
+async function patchMessages(request: Request, env: Env, userId: string) {
   const input = await readJson<unknown>(request, 8192);
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpError(400, "Invalid bulk action.");
   const value = input as Record<string, unknown>;
@@ -154,13 +155,12 @@ async function patchMessages(request: Request, env: Env) {
   const ids = value.ids.map(validId);
   if (new Set(ids).size !== ids.length) throw new HttpError(400, "Duplicate message identifiers.");
   const { columns, params } = messageChanges(value.changes);
-  const placeholders = ids.map(() => "?").join(",");
-  const count = await env.MAIL_DB.prepare(`SELECT COUNT(*) AS total FROM messages WHERE id IN (${placeholders})`)
-    .bind(...ids).first<{ total: number }>();
-  if (count?.total !== ids.length) throw new HttpError(404, "One or more selected messages were not found. Refresh and select again.");
-  // One bounded statement changes all selected rows; no per-message HTTP fanout
-  // or permanent deletion of MIME, attachments or search data is involved.
-  await env.MAIL_DB.prepare(`UPDATE messages SET ${columns.join(",")} WHERE id IN (${placeholders})`)
-    .bind(...params, ...ids).run();
+  // Refuse the entire selection if even one ID is missing or inaccessible.
+  const result = await env.MAIL_DB.prepare(`WITH selected AS (
+      SELECT id FROM messages WHERE user_id=? AND id IN (SELECT value FROM json_each(?))
+    ) UPDATE messages SET ${columns.join(",")} WHERE user_id=? AND id IN (SELECT id FROM selected)
+      AND (SELECT COUNT(*) FROM selected)=?`)
+    .bind(userId, JSON.stringify(ids), ...params, userId, ids.length).run();
+  if (!result.meta.changes) throw new HttpError(404, "One or more selected messages were not found. Refresh and select again.");
   return json({ ok: true, updated: ids.length });
 }

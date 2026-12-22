@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Archive, ArrowLeft, ArrowRight, Cloud, FileText, Inbox, LoaderCircle, Mail, MailOpen, MoreHorizontal, Paperclip, RefreshCw, Search, Shield, Star, Trash2 } from "lucide-react";
+import { Archive, ArrowLeft, ArrowRight, Cloud, FileText, Inbox, Mail, MailOpen, MoreHorizontal, Paperclip, RefreshCw, Rows3, Search, Shield, Star, Trash2 } from "lucide-react";
 import type { Draft, MailSummary, MessageUpdate } from "../types";
 import { dateLabel, initials, statusLabel } from "../mailbox";
 import MessageContextMenu from "./MessageContextMenu";
@@ -39,6 +39,9 @@ export default function MessageList({
   onRefresh, onCompose, onPrevious, onNext, onBulkPatch, onExpandMessage, filters, onFiltersChange,
 }: MessageListProps) {
   const [checked, setChecked] = useState<string[]>([]);
+  const [compact, setCompact] = useState(() => {
+    try { return localStorage.getItem("flaremail.compact") === "true"; } catch { return false; }
+  });
   const [busy, setBusy] = useState(false);
   const [context, setContext] = useState<{ x: number; y: number; ids: string[]; anchor: HTMLElement }>();
   const allCheckbox = useRef<HTMLInputElement>(null);
@@ -47,6 +50,7 @@ export default function MessageList({
   const closeMenu = useCallback(() => setContext(undefined), []);
   const selectedIds = messages.filter((message) => checked.includes(message.id)).map((message) => message.id);
   const allChecked = messages.length > 0 && selectedIds.length === messages.length;
+  const count = viewingDrafts ? drafts.length : messages.length;
   const filtering = !viewingDrafts && (filters.unread || filters.attachments);
 
   useEffect(() => {
@@ -88,7 +92,7 @@ export default function MessageList({
     setContext({ x, y, ids, anchor });
   }
 
-  return <section className="message-list" aria-label={title}>
+  return <section className={`message-list ${compact && !viewingDrafts ? "compact" : ""}`} aria-label={title}>
     <div className="list-toolbar">
       <div className="list-caption">
         {!viewingDrafts && messages.length > 0 ? <input type="checkbox" ref={allCheckbox}
@@ -103,8 +107,7 @@ export default function MessageList({
       </div>
       <div className="toolbar-actions">
         {(domain || mailbox || query || filtering || offset > 0) && <button className="quiet-button" onClick={onResetFilters}>Reset filters</button>}
-        {loading && <LoaderCircle size={14} className="spin" />}
-        <button className="icon-button" onClick={onRefresh} aria-label="Refresh mailbox"><RefreshCw size={16} /></button>
+        <button className="icon-button" onClick={onRefresh} aria-label="Refresh mailbox" title="Refresh mailbox"><RefreshCw size={17} className={loading ? "spin" : ""} /></button>
       </div>
     </div>
     {!viewingDrafts && selectedIds.length > 0 && <div className="bulk-toolbar" role="toolbar" aria-label="Selected message actions" aria-busy={busy}>
@@ -196,12 +199,15 @@ export default function MessageList({
         </div>}
     </div>
     <footer className="list-footer">
-      <span>{viewingDrafts ? `${drafts.length} drafts` : `${messages.length ? offset + 1 : 0}–${offset + messages.length} messages`}</span>
+      <span>{count ? `${offset + 1}–${offset + count}` : "0"} {viewingDrafts ? "drafts" : "messages"}</span>
       <span className="pagination">
         {offset > 0 && <button className="icon-button" aria-label="Previous page" onClick={onPrevious}><ArrowLeft size={15} /></button>}
-        {hasMore && !viewingDrafts && <button className="icon-button" aria-label="Next page" onClick={onNext}><ArrowRight size={15} /></button>}
+        {hasMore && <button className="icon-button" aria-label="Next page" onClick={onNext}><ArrowRight size={15} /></button>}
       </span>
-      <span><Cloud size={13} />Cloudflare</span>
+      {!viewingDrafts && <button className="quiet-button density-control" aria-pressed={compact} onClick={() => {
+        setCompact(!compact);
+        try { localStorage.setItem("flaremail.compact", String(!compact)); } catch { /* Use in this tab. */ }
+      }}><Rows3 size={15} />Compact view</button>}
     </footer>
     {context && <MessageContextMenu x={context.x} y={context.y} count={context.ids.length} returnFocus={context.anchor}
       onClose={closeMenu} onAction={(changes) => void act(context.ids, changes)} />}

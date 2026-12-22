@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, LockKeyhole, Mail, ShieldCheck, X } from "lucide-react";
+import { Check, ChevronDown, Mail, PenLine, ShieldCheck, X } from "lucide-react";
+import Workspace, { type PageProps } from "./platform/Workspace";
 import { api, jsonRequest } from "./api";
 import Compose from "./Compose";
 import EventEditor from "./calendar/EventEditor";
@@ -12,14 +13,10 @@ import Topbar from "./components/Topbar";
 import { folders } from "./mailbox";
 import { messageDraft, type DraftAction } from "./message-draft";
 import { useMailCounts } from "./useMailCounts";
-import type { Draft, FullMessage, MailSummary, MessageUpdate, Session } from "./types";
+import { expiryNotice } from "../shared/retention";
+import type { Draft, FullMessage, MailSummary, MessageUpdate } from "./types";
 
-export default function MailPage({ session, sessionError, refresh, onRefresh }: {
-  session: Session;
-  sessionError: string;
-  refresh: number;
-  onRefresh(): void;
-}) {
+export default function MailPage({ session, sessionError, refresh, onRefresh }: PageProps) {
   const [folder, setFolder] = useState("inbox");
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -41,18 +38,18 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
   const [hasMore, setHasMore] = useState(false);
   const [composer, setComposer] = useState<{ draft?: Draft; notice?: string }>();
   const [spamRulesOpen, setSpamRulesOpen] = useState(false);
-  const [mobileMenu, setMobileMenu] = useState(false);
   const messagesRef = useRef<MailSummary[]>([]);
   const listScope = useRef("");
   const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (query === debouncedQuery) return;
     const timer = window.setTimeout(() => {
       setDebouncedQuery(query);
       setOffset(0);
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [query]);
+  }, [query, debouncedQuery]);
 
   useEffect(() => {
     if (!toast) return;
@@ -62,7 +59,7 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key === "k") {
+      if ((event.ctrlKey || event.metaKey) && event.key === "k" && !document.querySelector('dialog[open], [role="dialog"]')) {
         event.preventDefault();
         searchRef.current?.focus();
       }
@@ -77,7 +74,7 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
     setError("");
     const { signal } = controller;
     const params = new URLSearchParams({ folder: debouncedQuery ? "all" : folder, offset: String(offset) });
-    const scope = new URLSearchParams();
+    const scope = new URLSearchParams({ offset: String(offset) });
     if (domain) { params.set("domain", domain); scope.set("domain", domain); }
     if (debouncedQuery) params.set("q", debouncedQuery);
     if (mailbox) { params.set("mailbox", mailbox); scope.set("mailbox", mailbox); }
@@ -90,20 +87,29 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
       setDrafts([]);
       setHasMore(false);
     }
+    function acceptPage(count: number, more: boolean) {
+      if (signal.aborted) return false;
+      if (offset && !count) {
+        setOffset((value) => Math.max(0, value - 50));
+        return false;
+      }
+      setHasMore(more);
+      return true;
+    }
     const load = folder === "drafts" && !debouncedQuery
-      ? api<{ drafts: Draft[] }>(`/api/drafts?${scope}`, { signal }).then((value) => {
-        if (!signal.aborted) setDrafts(value.drafts);
+      ? api<{ drafts: Draft[]; hasMore: boolean }>(`/api/drafts?${scope}`, { signal }).then((value) => {
+        if (!Array.isArray(value?.drafts) || value.drafts.some((draft) =>
+          !draft?.id || typeof draft.text !== "string" || typeof draft.subject !== "string" ||
+          ![draft.to, draft.cc, draft.bcc].every(Array.isArray))) {
+          throw new Error("The mailbox returned an invalid draft list. Try again to reload your drafts.");
+        }
+        if (acceptPage(value.drafts.length, value.hasMore)) setDrafts(value.drafts);
       })
       : api<{ messages: MailSummary[]; hasMore: boolean }>(`/api/messages?${params}`, { signal }).then((value) => {
         if (!Array.isArray(value.messages)) throw new Error("The mailbox returned an invalid message list. Reload to reconnect.");
-        if (!signal.aborted) {
-          if (offset && !value.messages.length) {
-            setOffset((value) => Math.max(0, value - 50));
-            return;
-          }
+        if (acceptPage(value.messages.length, value.hasMore)) {
           messagesRef.current = value.messages;
           setMessages(value.messages);
-          setHasMore(value.hasMore);
         }
       });
     load.catch((err) => {
@@ -162,7 +168,7 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
       await api(`/api/messages/${message.id}`, jsonRequest("PATCH", update));
       if (update.folder || update.unread === true) {
         setSelectedId((id) => id === message.id ? "" : id);
-        setToast(update.folder ? `Moved to ${update.folder}.` : "Marked as unread.");
+        setToast(typeof update.folder === "string" ? `Moved to ${update.folder}. ${expiryNotice(update.folder)}`.trim() : "Marked as unread.");
       } else {
         setSelected((value) => value?.id === message.id
           ? { ...value, ...update, starred: update.starred === undefined ? value.starred : Number(update.starred) } as FullMessage
@@ -186,7 +192,7 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
         });
       }
       const action = changes.folder ? `Moved to ${changes.folder}` : changes.unread ? "Marked unread" : "Marked read";
-      setToast(`${action}: ${ids.length} message${ids.length === 1 ? "" : "s"}.${changes.folder === "trash" ? " Originals are retained." : ""}`);
+      setToast(`${action}: ${ids.length} message${ids.length === 1 ? "" : "s"}. ${expiryNotice(changes.folder || "")}`.trim());
       onRefresh();
       return true;
     } catch (err) {
@@ -202,7 +208,6 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
     setSelectedId("");
     setReaderExpanded(false);
     setQuery("");
-    setMobileMenu(false);
   }
 
   function changeDomain(value: string) {
@@ -211,7 +216,6 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
     setOffset(0);
     setSelectedId("");
     setReaderExpanded(false);
-    setMobileMenu(false);
   }
 
   function respond(message: FullMessage, action: DraftAction) {
@@ -222,31 +226,27 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
   const visibleAddresses = session.addresses.filter((address) => !domain || address.split("@")[1] === domain);
   const title = debouncedQuery ? "Search results" : folders.find((item) => item.id === folder)?.label || "Inbox";
   const viewingDrafts = folder === "drafts" && !debouncedQuery;
-  const openComposer = () => {
-    setComposer({});
-    setMobileMenu(false);
-  };
+  const openComposer = () => setComposer({});
 
-  return <div className={`app ${selectedId ? "message-open" : ""}`}>
-    <Sidebar session={session} folder={folder} searching={!!debouncedQuery} counts={counts} mobileMenu={mobileMenu} domain={domain} domains={domains}
-      onDomainChange={changeDomain} onNavigate={navigate} onCompose={openComposer} onSpamRules={() => { setSpamRulesOpen(true); setMobileMenu(false); }} />
-    {mobileMenu && <button className="sidebar-scrim" aria-label="Close navigation" onClick={() => setMobileMenu(false)} />}
-    <main className="workspace">
-      <Topbar domain={domain} domains={domains} onDomainChange={changeDomain} query={query} searchRef={searchRef}
-        onQueryChange={(value) => { setQuery(value); setSelectedId(""); setReaderExpanded(false); }}
-        onOpenNavigation={() => setMobileMenu(true)} />
+  return <Workspace service="mail" session={session} sessionError={sessionError} className={selectedId ? "message-open" : ""}
+    primary={{ label: "Compose", icon: PenLine, run: openComposer }}
+    sidebar={(close) => <Sidebar folder={folder} searching={!!debouncedQuery} counts={counts} domain={domain} domains={domains}
+      onDomainChange={(value) => { changeDomain(value); close(); }} onNavigate={(id) => { navigate(id); close(); }}
+      onSpamRules={() => { setSpamRulesOpen(true); close(); }} />}
+    header={<Topbar domain={domain} domains={domains} onDomainChange={changeDomain} query={query} searchRef={searchRef}
+      onQueryChange={(value) => { setQuery(value); setSelectedId(""); setReaderExpanded(false); }} />}>
       <div className="workspace-heading">
         <div><h1>{title}</h1>{folder === "inbox" && !debouncedQuery
           ? <p className="inbox-stats" aria-live="polite">{countError ? "Counts unavailable" : counts.inbox === undefined ? "Counting messages…" :
             <><strong>{counts.inbox.toLocaleString()} unread</strong> · {counts.inboxTotal.toLocaleString()} total</>}</p>
-          : <p>{debouncedQuery ? `Messages matching “${debouncedQuery}”` : viewingDrafts ? "Drafts saved to your account." : "Messages in this folder."}</p>}</div>
+          : <p>{debouncedQuery ? `Messages matching “${debouncedQuery}”` : viewingDrafts ? "Drafts saved to your account." :
+            expiryNotice(folder) || "Messages in this folder."}</p>}</div>
         <label className="mailbox-filter"><Mail size={15} /><select aria-label="Filter mailbox address" value={mailbox}
           onChange={(event) => { setMailbox(event.target.value); setOffset(0); setSelectedId(""); setReaderExpanded(false); }}>
           {["", ...visibleAddresses].map((address) => <option value={address} key={address}>{address || "All addresses"}</option>)}
         </select><ChevronDown size={14} /></label>
       </div>
       {!session.sendingEnabled && <div className="setup-banner"><ShieldCheck size={17} /><span>Sending is disabled. Finish Cloudflare Email Sending setup and confirm permitted use to enable it.</span></div>}
-      {sessionError && <div className="error-banner" role="alert"><span>{sessionError}</span><button className="quiet-button" onClick={() => window.location.reload()}>Reload & reconnect</button></div>}
       {error && <div className="error-banner" role="alert">{error}<button className="icon-button" aria-label="Dismiss error" onClick={() => setError("")}><X size={16} /></button></div>}
       <div className={`mail-layout ${selectedId ? "has-reader" : ""} ${selectedId && readerExpanded ? "reader-expanded" : ""}`}>
         <MessageList title={title} folder={folder} mailbox={mailbox} domain={domain} query={query} debouncedQuery={debouncedQuery}
@@ -264,8 +264,6 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
           onCreateEvent={(message) => setEventTitle(message.subject)}
           onClose={() => { setSelectedId(""); setReaderExpanded(false); }} onPatch={patch} onRespond={respond} />}
       </div>
-      <div className="workspace-footer"><span><LockKeyhole size={12} />Owner-only mailbox</span><span>Storage: D1 and R2</span></div>
-    </main>
     {toast && <div className="toast" role="status"><Check size={17} />{toast}<button className="icon-button" aria-label="Dismiss notification" onClick={() => setToast("")}><X size={15} /></button></div>}
     {eventTitle !== undefined && <EventEditor day={localDay()} initialTitle={eventTitle} onClose={() => setEventTitle(undefined)}
       onChanged={(event) => {
@@ -275,5 +273,5 @@ export default function MailPage({ session, sessionError, refresh, onRefresh }: 
     {spamRulesOpen && <SpamRules onClose={() => setSpamRulesOpen(false)} onChanged={onRefresh} />}
     {composer && <Compose initial={composer.draft} notice={composer.notice} session={session} defaultFrom={mailbox || visibleAddresses[0]} onClose={() => setComposer(undefined)}
       onSent={(message) => { setComposer(undefined); setToast(message); onRefresh(); }} />}
-  </div>;
+  </Workspace>;
 }

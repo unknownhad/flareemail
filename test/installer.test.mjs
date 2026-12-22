@@ -8,7 +8,7 @@ import { crc32, deflateSync } from "node:zlib";
 import { Authentication } from "../installer/commands.mjs";
 import { assertOwnerPolicy, cloudflareAPI, Installation, validateSettings } from "../installer/cloudflare.mjs";
 import { MailSetup } from "../installer/mail-setup.mjs";
-import { activeConfig, instanceDir, isInside, readJson, stateRoot, writePrivateJson } from "../installer/paths.mjs";
+import { activeConfig, instanceDir, isInside, readJson, stateRoot, withMailSchedule, writePrivateJson } from "../installer/paths.mjs";
 import { createSetupServer } from "../installer/server.mjs";
 import { gitCommand, inspectPublicFile, inspectText, scanHistory, scanPublic } from "../scripts/scan-public.mjs";
 import { publicFiles } from "../scripts/public-files.mjs";
@@ -131,8 +131,41 @@ test("validates exact mailbox aliases and rejects unsafe instance paths or owner
     { name: "../escape" }, { name: "x;curl bad" }, { hostname: "https://inbox.example.com" },
     { accountId: "invalid" }, { ownerEmail: "owner@example.com" }, { addresses: ["*@example.com"] },
     { addresses: ["me@example.com\r\nBcc:other@example.net"] }, { forwardTo: "loop@example.com" },
+    { memberAddresses: "ME@example.com" }, { memberAddresses: "*@example.com" },
+    { memberAddresses: "person@example.net" }, { memberAddresses: "invalid" },
     { audience: "" }, { teamDomain: "https://example-team.cloudflareaccess.com.evil.example" },
   ]) assert.throws(() => validateSettings({ ...base, ...change }));
+});
+
+test("deploying older installations adds mail cleanup without replacing explicitly configured schedules", () => {
+  assert.deepEqual(withMailSchedule(["deploy"], {}), ["deploy", "--triggers", "*/5 * * * *"]);
+  assert.deepEqual(withMailSchedule(["deploy"], { triggers: { crons: ["0 4 * * *"] } }), ["deploy"]);
+  assert.deepEqual(withMailSchedule(["deploy", "--schedule=0 4 * * *"], {}), ["deploy", "--schedule=0 4 * * *"]);
+  assert.deepEqual(withMailSchedule(["d1", "migrations", "apply"], {}), ["d1", "migrations", "apply"]);
+});
+
+test("member allowlists stay separate from owner addresses through setup, routing and sender configuration", async (t) => {
+  const f = await fixture(t);
+  const plan = await f.installation.plan({ ...base, memberAddresses: "Bob@example.com,alice@example.com" });
+  await f.installation.install(plan.id, `INSTALL ${base.name}`, true);
+  const path = join(instanceDir(base.name, f.home), "wrangler.jsonc");
+  const config = await readJson(path);
+  assert.equal(config.vars.MAILBOX_ADDRESSES, base.addresses.join(","));
+  assert.deepEqual(config.triggers.crons, ["*/5 * * * *"]);
+  assert.equal(config.vars.MEMBER_ADDRESSES, "alice@example.com,bob@example.com");
+  f.data.rules.push({ id: "forward", source: "api", enabled: true,
+    matchers: [{ field: "to", type: "literal", value: "bob@example.com" }],
+    actions: [{ type: "forward", value: [base.forwardTo] }] });
+  await assert.rejects(f.mail.planRoutes(base.name, ["bob@example.com"], true), /not this Worker/);
+  const route = await f.mail.planRoutes(base.name, ["alice@example.com"], true);
+  await f.mail.applyRoutes(route.id, `CONNECT ${base.name}`, true);
+  assert.deepEqual(f.data.rules[1].actions, [{ type: "worker", value: [base.name] }]);
+  f.data.senders = [{ name: "example.com", enabled: true, preview_enabled: false }];
+  await f.mail.enableSending(base.name, `ENABLE SENDING ${base.name}`, true);
+  assert.deepEqual((await readJson(path)).send_email[0].allowed_sender_addresses,
+    [...base.addresses, "alice@example.com", "bob@example.com"]);
+  f.data.bindings.find((b) => b.name === "MEMBER_ADDRESSES").text = "";
+  await assert.rejects(f.mail.planRoutes(base.name, ["alice@example.com"], true), /deployed member addresses/);
 });
 
 test("refuses private state within source, including traversal", () => {
@@ -264,6 +297,54 @@ test("receiving refuses stale previews or unsafe existing routes", async (t) => 
   assert.equal(f.data.calls.filter((c) => c.method !== "GET").length, mutations);
 });
 
+test("a partial routing change records the first alias and retries only the unfinished one", async (t) => {
+  const f = await fixture(t);
+  await deploy(f);
+  const original = f.mail.api;
+  const confirm = `CONNECT ${base.name}`;
+  const plan = await f.mail.planRoutes(base.name, base.addresses, true);
+  const catchAll = copy(f.data.catchAll);
+  f.mail.api = async (path, method, body) => {
+    if (method === "POST" && body.matchers?.[0].value === base.addresses[1]) throw new Error("Routing unavailable");
+    return original(path, method, body);
+  };
+  await assert.rejects(f.mail.applyRoutes(plan.id, confirm, true), /Routing unavailable/);
+  await assert.rejects(f.mail.applyRoutes(plan.id, confirm, true), /preview expired/);
+  const dir = instanceDir(base.name, f.home);
+  const snapshots = (await readdir(dir)).filter((name) => name.startsWith("routing-before-"));
+  assert.equal(snapshots.length, 1);
+  const snapshot = await readJson(join(dir, snapshots[0]));
+  assert.deepEqual(snapshot.states[0].rules, []);
+  assert.deepEqual(snapshot.applied, [{ address: base.addresses[0], zoneId, id: f.data.rules[0].id }]);
+  f.mail.api = original;
+  const retry = await f.mail.planRoutes(base.name, base.addresses, true);
+  assert.deepEqual(retry.changes.map((item) => item.action), ["unchanged", "create exact alias"]);
+  await f.mail.applyRoutes(retry.id, confirm, true);
+  assert.deepEqual(f.data.rules.map((rule) => rule.matchers[0].value), base.addresses);
+  assert.deepEqual(f.data.catchAll, catchAll);
+  assert.equal(f.data.calls.filter((c) => c.method !== "GET" && c.path.includes("/email/routing/rules")).length, 2);
+});
+
+test("a failed migration stops setup before build, Worker creation or hostname attachment", async (t) => {
+  const f = await fixture(t);
+  const original = f.installation.command;
+  f.installation.command = async (args, options) => {
+    if (args[0] === "d1") throw new Error("Migration interrupted");
+    return original(args, options);
+  };
+  await assert.rejects(deploy(f), /Migration interrupted/);
+  assert.deepEqual(f.commands, []);
+  assert.deepEqual(f.data.workers, []);
+  assert.deepEqual(f.data.domains, []);
+  const [db] = f.data.databases;
+  f.installation.command = original;
+  await deploy(f);
+  assert.deepEqual(f.data.databases, [db]);
+  assert.equal(f.data.buckets.length, 1);
+  assert.equal(f.data.queues.length, 2);
+  assert.deepEqual(f.commands.map(({ args }) => args[0]), ["d1", "build", "deploy"]);
+});
+
 test("anonymous exposure prevents route cutover", async (t) => {
   const f = await fixture(t);
   await deploy(f);
@@ -332,8 +413,9 @@ test("publication scanner catches credentials/PII and permits reserved-domain fi
   assert.ok(inspectText("some private value", ["private value"]).includes("private deployment value"));
   const root = await temporary(t);
   await writePrivateJson(join(root, "package.json"), { name: "emailflare" });
-  await writeFile(join(root, "TODO.md"), "# TODO\n\n- [ ] Calendar invitations.\n");
-  assert.deepEqual(await publicFiles(root), ["TODO.md", "package.json"]);
+  await writeFile(join(root, "README.md"), "# Example installation\n");
+  await writeFile(join(root, "notes.md"), "Private notes outside the release allowlist.");
+  assert.deepEqual(await publicFiles(root), ["README.md", "package.json"]);
   assert.equal(await scanPublic(root), 2);
 });
 
