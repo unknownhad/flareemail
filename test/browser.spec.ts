@@ -290,10 +290,35 @@ test("shared navigation, compact view and keyboard date selection work across ap
   const day = page.locator(".calendar-day[aria-pressed=true]");
   await day.focus();
   await page.keyboard.press("ArrowRight");
-  await expect(day).toBeFocused();
   await expect(day).toHaveAccessibleName(/April 1, 2026/);
+  await expect(day).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(day).toHaveAccessibleName(/April 8, 2026/);
+  await expect(day).toBeFocused();
+  expect(state.errors).toEqual([]);
+});
+
+test("Calendar moves keyboard focus across a month boundary on the first render", async ({ page }) => {
+  const state = await fixtures(page);
+  // Deliver the first key as soon as the grid is mounted, before the
+  // initial events request can finish or a later render can move focus.
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      const day = document.querySelector<HTMLButtonElement>(".calendar-day[aria-pressed=true]");
+      if (!day) return;
+      observer.disconnect();
+      day.focus();
+      day.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  });
+  await page.goto("/calendar#2026-03-31");
+  const day = page.locator(".calendar-day[aria-pressed=true]");
+  await expect(day).toHaveAccessibleName(/April 1, 2026/);
+  await expect(day).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(day).toHaveAccessibleName(/March 31, 2026/);
+  await expect(day).toBeFocused();
   expect(state.errors).toEqual([]);
 });
 
@@ -945,6 +970,38 @@ test("Web Office preserves a later edit while an earlier save is in flight", asy
   await page.keyboard.press("Control+s");
   await expect(page.locator(".edit-status")).toHaveText("Saved to Drive");
   expect([...state.files.values()][0].body.toString()).toBe("Updated draft");
+  expect(state.errors).toEqual([]);
+});
+
+test("Office accepts Ctrl+S the instant the previous save unlocks the editor", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.goto("/office/edit?new=txt");
+  await page.getByLabel("Autosave").uncheck();
+  const text = page.getByLabel("Document text");
+  await text.fill("First");
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/drive/files/*", async (route) => { await held; await route.fallback(); }, { times: 1 });
+  try {
+    await page.keyboard.press("Control+s");
+    await expect(page.locator(".edit-status")).toHaveText("Saving…");
+    await text.fill("Second");
+    // The shortcut should use the same revision and lock state as the
+    // visible button, even before the browser paints the next frame.
+    await page.getByRole("button", { name: "Save to Drive" }).evaluate((button) => {
+      const observer = new MutationObserver(() => {
+        if (button.hasAttribute("disabled")) return;
+        observer.disconnect();
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, cancelable: true }));
+      });
+      observer.observe(button, { attributes: true, attributeFilter: ["disabled"] });
+    });
+  } finally { release(); }
+  await expect(page.locator(".edit-status")).toHaveText("Saved to Drive");
+  expect(state.files.size).toBe(1);
+  const saved = [...state.files.values()][0];
+  expect(saved.file.version).toBe(2);
+  expect(saved.body.toString()).toBe("Second");
   expect(state.errors).toEqual([]);
 });
 

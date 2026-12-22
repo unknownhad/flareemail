@@ -218,7 +218,9 @@ export default function OfficeEditor({ sessionError }: PageProps) {
     } catch (err) { setError((err as Error).message); setAuto(false); }
     finally { mode.current = "save"; setBusy(false); }
   }
-  useEffect(() => {
+  // Bind the new revision and lock state in the same commit that enables
+  // the Save button. A key pressed before paint must not use the old lock.
+  useLayoutEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();

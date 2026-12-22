@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CalendarDays, CalendarPlus, CalendarRange, ChevronLeft, ChevronRight, Clock, Download, List, MapPin, Plus } from "lucide-react";
 import { isDay, type CalendarEvent } from "../../shared/calendar";
 import { api } from "../api";
@@ -57,16 +57,18 @@ function EventItem({ event, onEdit }: { event: CalendarEvent; onEdit(event: Cale
 
 export default function CalendarPage({ session, sessionError, refresh, onRefresh }: PageProps) {
   const activeDay = useRef<HTMLButtonElement>(null);
-  const focusDate = useRef(false);
+  const focusDate = useRef("");
   const [selected, setSelected] = useState(() => {
     const hash = window.location.hash.slice(1);
     return inRange(hash) ? hash : localDay();
   });
   const [view, setView] = useState<"month" | "week" | "agenda">("month");
   const weekly = view === "week";
-  useEffect(() => {
-    if (focusDate.current) activeDay.current?.focus();
-    focusDate.current = false;
+  // A previous render must not consume an arrow key meant for the new grid.
+  useLayoutEffect(() => {
+    if (focusDate.current !== selected) return;
+    focusDate.current = "";
+    activeDay.current?.focus();
   }, [selected]);
   const [editor, setEditor] = useState<{ event?: CalendarEvent; hour?: number }>();
   const month = selected.slice(0, 7);
@@ -152,7 +154,7 @@ export default function CalendarPage({ session, sessionError, refresh, onRefresh
               if (!delta[e.key]) return;
               e.preventDefault();
               const next = shiftDay(day, delta[e.key]);
-              if (inRange(next)) { focusDate.current = true; select(next); }
+              if (inRange(next)) { focusDate.current = next; select(next); }
             }}
             aria-pressed={selected === day} aria-current={day === today ? "date" : undefined} disabled={!inRange(day)}
             aria-label={`${fullDate(day)}, ${items.length} event${items.length === 1 ? "" : "s"}`} onClick={() => select(day)}>
