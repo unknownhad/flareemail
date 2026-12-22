@@ -341,6 +341,8 @@ test("Flare Drive uploads, filters, renames, restores and confirms permanent del
   await page.getByRole("button", { name: "Rename Plan.txt" }).click();
   await page.getByLabel("File name").fill("Studio.txt");
   await page.getByRole("button", { name: "Rename", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Rename file" })).toBeHidden();
+  await expect(page.getByRole("button", { name: "Rename Studio.txt" })).toBeVisible();
   await page.getByLabel("Search files").fill("other");
   await expect(page.getByText("No matching files.")).toBeVisible();
   await page.getByRole("button", { name: "Clear search" }).click();
@@ -609,8 +611,10 @@ for (const [type, field, part] of officeFiles) {
       await page.keyboard.press("Enter");
       await page.keyboard.press("ArrowUp");
     } else await page.keyboard.press("Shift+Home");
-    await page.getByTitle("Font size", { exact: true }).click();
+    const sizeField = page.getByTitle("Font size", { exact: true });
+    await sizeField.click();
     await page.keyboard.type("27");
+    await expect(sizeField).toHaveValue("27");
     await page.keyboard.press("Control+s");
     await expect(status).toHaveText("Saved to Drive");
     expect(current().file.version).toBe(2);
@@ -1033,7 +1037,7 @@ test("all five app tabs and mobile actions fit at 320px", async ({ page }) => {
     const tab = page.getByRole("link", { name, exact: true });
     await expect(tab).toHaveAttribute("aria-current", "page");
     await expect(tab).toBeInViewport({ ratio: 1 });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), `${name} at 320px`).toBeLessThanOrEqual(320);
     await page.getByRole("button", { name: "Open navigation" }).click();
     await expect(page.getByRole("dialog", { name: "Navigation" })).toBeVisible();
     await page.keyboard.press("Escape");
@@ -1086,7 +1090,7 @@ test("Phone document editing starts at actual size and keeps the caret in view a
 
 test("an unavailable desktop engine lets the user switch to a working web editor", async ({ page }) => {
   const state = await fixtures(page);
-  await page.route("**/office-engine/**", (route) => route.fulfill({ status: 503 }));
+  await page.route((url) => url.pathname.startsWith("/office-engine/"), (route) => route.fulfill({ status: 503 }));
   await page.goto("/office/edit?new=odt&desktop=1");
   await expect(page.getByRole("alert")).toContainText(/unavailable|cannot start|needs more memory/);
   await expect(page.getByRole("button", { name: "Save to Drive" })).toBeDisabled();
@@ -1275,6 +1279,10 @@ test.describe("Flare Calendar", () => {
     await page.goto("/calendar#2026-09-21");
     await page.getByLabel("Color theme").selectOption("dark");
     await expect(page.getByText("No events on this day.")).toBeVisible();
+    const toolbar = page.locator(".calendar-toolbar");
+    await expect(toolbar.getByRole("button", { name: "Next month" })).toBeInViewport({ ratio: 1 });
+    await expect(toolbar.getByRole("button", { name: "New event" })).toBeInViewport({ ratio: 1 });
+    expect(await toolbar.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
     const overflow = () => page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
     expect(await overflow()).toBe(false);
     await page.locator(".calendar-add").click();
@@ -1357,7 +1365,7 @@ test("formatted images appear when an already-open processing message becomes re
   await expect.poll(() => frame.getByRole("img", { name: "Ready image" }).evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBe(4);
 });
 
-test("external images require consent, omit referrers, and keep known trackers blocked", async ({ page, context }) => {
+test("external images require consent, omit referrers, and keep known trackers blocked", async ({ page, context, baseURL }) => {
   const html = [
     '<p>A newsletter</p><img src="https://images.example.net/banner.png" alt="Newsletter banner" width="320" height="80">',
     '<img src="https://tracker.example/pixel" width="1" height="1">',
@@ -1365,7 +1373,10 @@ test("external images require consent, omit referrers, and keep known trackers b
     '<p style="background:url(https://tracker.example/background)">Text</p>',
   ].join("");
   const state = await fixtures(page, true, html);
-  await context.addCookies([{ name: "sender_session", value: "synthetic", domain: "images.example.net", path: "/", secure: true, sameSite: "None" }]);
+  await context.addCookies([
+    { name: "mailbox_session", value: "local-only", url: baseURL! },
+    { name: "sender_session", value: "synthetic", domain: "images.example.net", path: "/", secure: true, sameSite: "None" },
+  ]);
   const loaded: { url: string; headers: Record<string, string>; frame: string }[] = [];
   await page.route("https://images.example.net/**", async (route) => {
     loaded.push({ url: route.request().url(), headers: await route.request().allHeaders(), frame: route.request().frame().url() });
@@ -1393,6 +1404,8 @@ test("external images require consent, omit referrers, and keep known trackers b
     expect(await frame.locator("body").evaluate(() => (window as Window & { credentialless?: boolean }).credentialless)).toBe(true);
   }
   expect(loaded[0].headers.referer).toBeUndefined();
+  // Only the image host's own cookie may appear after explicit consent.
+  expect([undefined, "sender_session=synthetic"]).toContain(loaded[0].headers.cookie);
   expect(loaded[0].headers.authorization).toBeUndefined();
   expect(loaded[0].headers["cf-access-jwt-assertion"]).toBeUndefined();
   expect(state.network.some((url) => url.includes("tracker.example") || url.includes("hidden.gif"))).toBe(false);
@@ -1612,6 +1625,9 @@ test("message filters combine, leave counts intact and keep a just-opened messag
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     const rows = page.locator(".mail-message-row");
     await expect(rows).toHaveCount(3);
+    // WebKit can return the previous inherited sender color until the
+    // first paint after the theme change, even with reduced motion on.
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     const styles = await rows.evaluateAll((rows) => {
       const luminance = (color: string) => {
         const [r, g, b] = color.match(/[\d.]+/g)!.map((channel) => {

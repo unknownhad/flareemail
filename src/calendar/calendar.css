@@ -158,11 +158,11 @@
   .calendar-workspace .topbar { gap: 8px; }
   .calendar-workspace h1 { font-size: 15px; }
   .calendar-workspace h1 svg, .calendar-workspace .private-badge { display: none; }
-  .calendar-toolbar { display: grid; grid-template-columns: 1fr auto; gap: 13px 3px; align-items: center; }
-  .calendar-toolbar h2 { font-size: clamp(17px, 5vw, 22px); }
+  .calendar-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 13px 3px; align-items: center; }
+  .calendar-toolbar h2 { font-size: clamp(17px, 5vw, 22px); overflow-wrap: anywhere; }
   .month-navigation { gap: 0; }
   .month-navigation button { padding: 7px; }
-  .calendar-views { margin-left: 0; width: fit-content; }
+  .calendar-views { margin-left: 0; width: fit-content; max-width: 100%; flex-wrap: wrap; }
   .calendar-toolbar .calendar-add { display: inline-flex; padding: 9px; gap: 5px; font-size: 12px; justify-self: end; }
   .month-grid { grid-template-rows: 30px; grid-auto-rows: 52px; }
   .calendar-day { align-items: center; padding: 6px 2px; gap: 5px; }
@@ -185,4 +185,7 @@
   .event-editor :is(input:not([type="checkbox"]),textarea) { font-size: 13px; padding-inline: 5px; }
   .event-actions button { font-size: 12px; padding-inline: 8px; }
   .event-dates { gap: 8px; }
+}
+@media (max-width: 350px) {
+  .calendar-views .filter-toggle { padding-inline: 4px; }
 }

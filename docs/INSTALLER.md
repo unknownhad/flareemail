@@ -187,10 +187,13 @@ If you move the source checkout, update the private configuration's absolute sou
 ```sh
 npm ci
 npm run check
-npx playwright install chromium
-npm run test:browser
+npx playwright install --with-deps chromium firefox webkit
+npm run test:browser:all
 npm run scan:public
 npm audit
 ```
+
+See [local checks](../CONTRIBUTING.md#local-checks) to include the optional
+LibreOffice runtime and reproduce the full GitHub Actions workflow.
 
 Installer tests use mocked Cloudflare APIs/CLI commands and synthetic local accounts. They do not provision real resources or send mail. Complete live login, DNS, routing, forwarding, sending, attachment and backup/restore verification on every new account before relying on it.

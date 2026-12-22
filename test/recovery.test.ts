@@ -263,25 +263,36 @@ describe("Drive storage recovery", () => {
 });
 
 describe("stable paging across equal timestamps", () => {
-  it("returns all matching mail and Drive IDs exactly once across the page boundary", async () => {
+  it("returns all matching mail, draft and Drive IDs exactly once across the page boundary", async () => {
     const ids = Array.from({ length: 53 }, () => crypto.randomUUID());
     const mail = db.prepare(`INSERT INTO messages(id, mailbox, direction, folder, status, subject, received_at)
       VALUES (?, ?, 'inbound', 'inbox', 'ready', 'Planning notes', 1000)`);
     const file = db.prepare(`INSERT INTO drive_files(id, owner, name, object_key, size, modified, version)
       VALUES (?, ?, 'Plan.txt', ?, 42, 1000, 1)`);
+    const insertDraft = db.prepare("INSERT INTO drafts(id,payload_json,updated_at) VALUES (?,?,1000)");
     await db.batch(ids.map((id) => mail.bind(id, draft.from)));
     await db.batch(ids.map((id) => file.bind(id, bindings.OWNER_EMAIL, `drive/${id}/revision`)));
+    await db.batch(ids.map((id) => insertDraft.bind(id, JSON.stringify({ ...draft, draftId: id }))));
+    await insertDraft.bind("other-mailbox", JSON.stringify({ ...draft, from: "other@example.org" })).run();
     const pages = async (offset: number) => {
       const messages = await (await api(`messages?q=plan&unread=1&offset=${offset}`)).json<{ messages: { id: string }[]; hasMore: boolean }>();
+      const drafts = await (await api(`drafts?mailbox=${draft.from}&offset=${offset}`)).json<{ drafts: { id: string }[]; hasMore: boolean }>();
       const drive = await (await api(`drive/files?sort=size&kind=notes&offset=${offset}`)).json<DrivePage>();
-      for (const page of [messages, drive]) expect(page.hasMore).toBe(offset === 0);
-      return { mail: messages.messages.map((m) => m.id), drive: drive.files.map((f) => f.id) };
+      for (const page of [messages, drafts, drive]) expect(page.hasMore).toBe(offset === 0);
+      return { mail: messages.messages.map((m) => m.id), drafts: drafts.drafts.map((d) => d.id), drive: drive.files.map((f) => f.id) };
     };
     const first = await pages(0), last = await pages(50);
     expect(first.mail).toHaveLength(50);
+    expect(first.drafts).toHaveLength(50);
     expect(first.drive).toHaveLength(50);
     expect(first.drive.concat(last.drive)).toEqual([...ids].sort());
     expect(first.mail.concat(last.mail)).toEqual([...ids].sort().reverse());
+    expect(first.drafts.concat(last.drafts)).toEqual([...ids].sort().reverse());
+    for (const name of ["messages", "drafts"]) {
+      for (const offset of ["-1", "0.5", "invalid", "1000001"]) {
+        await expect(api(`${name}?offset=${offset}`)).rejects.toMatchObject({ status: 400 });
+      }
+    }
   });
 
   it("keeps calendar events past the 200th row in a combined iCalendar export", async () => {

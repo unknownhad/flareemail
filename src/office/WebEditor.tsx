@@ -76,6 +76,16 @@ function connectControls(root: HTMLElement, controller: ViewerController, showSl
     if (event.target instanceof Element && event.target.closest(".de-slide-editable [data-sid]") &&
         !event.target.closest(".de-txt-edit")) flushSync(() => {});
   }
+  // WebKit places the caret under the pointer after the toolbar selects the
+  // current font size on focus. Keep that selection for the first click.
+  function focusSize(event: MouseEvent) {
+    const field = event.target;
+    if (event.button === 0 && field instanceof HTMLInputElement && field.matches(".de-size-input") &&
+        !field.disabled && field !== document.activeElement) {
+      event.preventDefault();
+      field.focus();
+    }
+  }
   // WebKit treats an unhandled Backspace as history navigation. This can
   // cancel a worker's file read even if the user dismisses the leave prompt.
   // Run after the editor has handled shape deletion and other shortcuts.
@@ -102,6 +112,7 @@ function connectControls(root: HTMLElement, controller: ViewerController, showSl
   });
   root.addEventListener("focusin", enter);
   root.addEventListener("keydown", keydown, true);
+  root.addEventListener("mousedown", focusSize, true);
   root.addEventListener("mouseup", finishSelection, true);
   window.addEventListener("keydown", preventBack);
   return () => {
@@ -110,6 +121,7 @@ function connectControls(root: HTMLElement, controller: ViewerController, showSl
     for (const observer of panels.values()) observer.disconnect();
     root.removeEventListener("focusin", enter);
     root.removeEventListener("keydown", keydown, true);
+    root.removeEventListener("mousedown", focusSize, true);
     root.removeEventListener("mouseup", finishSelection, true);
     window.removeEventListener("keydown", preventBack);
   };
