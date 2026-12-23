@@ -34,7 +34,7 @@
   },
   "dependencies": {
     "@p10node/office-engine": "0.23.0",
-    "dompurify": "3.5.1",
+    "dompurify": "3.5.2",
     "fflate": "0.8.4",
     "jose": "6.2.18",
     "lucide-react": "1.84.0",
